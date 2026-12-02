@@ -2341,5 +2341,39 @@ mod tests {
         assert!(doc_xml.contains("thaiNumbers"), "saved docx must keep thaiNumbers page number format: {doc_xml}");
         assert!(doc_xml.contains("w:start=\"5\""), "saved docx must keep page number start=5: {doc_xml}");
     }
+
+    #[test]
+    fn mixed_thai_english_save_emits_word2021_cs_lang_and_cleans_stale_thai_font_ea() {
+        let doc = DocumentSession::new_thai_blank();
+        doc.commit_text("สังกัด โรงพยาบาลธรรมศาสตร์ Anticoagulation Dilemma สาขาการพยาบาล".into()).unwrap();
+        doc.run_command("select.all".into(), "{}".into()).unwrap();
+        doc.run_command("format.bold".into(), "{}".into()).unwrap();
+        // Simulate stale Google Docs w:eastAsia="Sarabun" then switching font to TH Sarabun New.
+        doc.run_command("format.font".into(), json!({"eastAsia": "Sarabun"}).to_string()).unwrap();
+        doc.run_command("format.font".into(), json!({"name": "TH Sarabun New"}).to_string()).unwrap();
+
+        let bytes = doc.save_bytes("mixed_thai.docx".into()).unwrap();
+        let mut z = zip::ZipArchive::new(std::io::Cursor::new(&bytes)).unwrap();
+        let mut doc_xml = String::new();
+        std::io::Read::read_to_string(&mut z.by_name("word/document.xml").unwrap(), &mut doc_xml).unwrap();
+        assert!(doc_xml.contains("<w:cs/>"), "Thai runs must carry <w:cs/> for MS Word 2021: {doc_xml}");
+        assert!(doc_xml.contains("<w:bCs/>"), "Bold Thai runs must carry <w:bCs/>: {doc_xml}");
+        assert!(
+            doc_xml.contains(r#"<w:lang w:val="th-TH" w:bidi="th-TH"/>"#),
+            "Thai runs must carry th-TH lang + bidi: {doc_xml}"
+        );
+        assert!(
+            !doc_xml.contains(r#"w:eastAsia="Sarabun""#),
+            "Switching font to TH Sarabun New must replace stale eastAsia=Sarabun: {doc_xml}"
+        );
+        // Verify English segment was split into its own non-CS run on reopen.
+        let reread = io::open_bytes("mixed_thai.docx", &bytes).unwrap();
+        let p = reread.body[0].as_para().unwrap();
+        assert_eq!(p.plain_text(), "สังกัด โรงพยาบาลธรรมศาสตร์ Anticoagulation Dilemma สาขาการพยาบาล");
+        assert_eq!(p.runs.len(), 3, "Thai / English / Thai must split into 3 runs");
+        assert_eq!(p.runs[0].props.cs, Some(true));
+        assert_eq!(p.runs[1].props.cs, None);
+        assert_eq!(p.runs[2].props.cs, Some(true));
+    }
 }
 

@@ -166,7 +166,150 @@ fn cstheme_and_lang_east_asia_survive_word_roundtrip() {
     let saved = wordcraft_docx::write(&doc).expect("write");
     let reread = wordcraft_docx::read(&saved).expect("reread");
     let p2 = reread.body.first().unwrap().as_para().unwrap();
+    assert_eq!(p2.plain_text(), "สวัสดี Word");
     assert_eq!(p2.runs[0].props.font_cs.as_deref(), Some("Cordia New"));
     assert_eq!(p2.runs[0].props.lang_ea.as_deref(), Some("ja-JP"));
     assert_eq!(p2.runs[0].props.lang_bidi.as_deref(), Some("th-TH"));
+}
+
+#[test]
+fn thai_runs_emit_cs_lang_bcs_and_split_mixed_english_for_ms_word_2021() {
+    let root_rels = rels(&[("rId1", &format!("{REL}/officeDocument"), "word/document.xml")]);
+    let doc_rels = rels(&[
+        ("rId1", &format!("{REL}/styles"), "styles.xml"),
+        ("rId2", &format!("{REL}/settings"), "settings.xml"),
+    ]);
+    // Reproduces the exact XML structure saved from Google Docs -> KhianKrub v18:
+    // - Bold Thai without <w:bCs/> and with stale w:eastAsia="Sarabun" + <w:rtl w:val="0"/>
+    // - Mixed Thai + English inside a single run
+    // - Pure Thai under thaiDistribute (previously broke proofing, word-breaking & split combining marks)
+    // - Wingdings checkbox symbol that MUST keep w:eastAsia="Wingdings"
+    let document = format!(
+        r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:document xmlns:w="{W}"><w:body>
+<w:p><w:pPr><w:jc w:val="thaiDistribute"/><w:rPr><w:rFonts w:ascii="TH Sarabun New" w:hAnsi="TH Sarabun New" w:eastAsia="Sarabun" w:cs="TH Sarabun New"/><w:sz w:val="32"/><w:szCs w:val="32"/></w:rPr></w:pPr>
+  <w:r><w:rPr><w:rFonts w:ascii="TH Sarabun New" w:hAnsi="TH Sarabun New" w:eastAsia="Sarabun" w:cs="TH Sarabun New"/><w:b/><w:sz w:val="32"/><w:szCs w:val="32"/><w:rtl w:val="0"/></w:rPr><w:t xml:space="preserve">ชื่อโครงการวิจัย</w:t></w:r>
+</w:p>
+<w:p><w:pPr><w:jc w:val="thaiDistribute"/></w:pPr>
+  <w:r><w:rPr><w:rFonts w:ascii="TH Sarabun New" w:hAnsi="TH Sarabun New" w:cs="TH Sarabun New"/><w:sz w:val="32"/><w:szCs w:val="32"/></w:rPr><w:t xml:space="preserve">ของภาวะ Anticoagulation Dilemma ที่แนวทางปฏิบัติไม่อาจตอบได้</w:t></w:r>
+</w:p>
+<w:p><w:pPr><w:jc w:val="thaiDistribute"/></w:pPr>
+  <w:r><w:rPr><w:rFonts w:ascii="TH Sarabun New" w:hAnsi="TH Sarabun New" w:eastAsia="Sarabun" w:cs="TH Sarabun New"/><w:sz w:val="32"/><w:szCs w:val="32"/><w:rtl w:val="0"/></w:rPr><w:tab/><w:t xml:space="preserve">สังกัด</w:t></w:r>
+  <w:r><w:rPr><w:rFonts w:ascii="TH Sarabun New" w:hAnsi="TH Sarabun New" w:cs="TH Sarabun New"/><w:sz w:val="32"/><w:szCs w:val="32"/></w:rPr><w:t xml:space="preserve"> โรงพยาบาลธรรมศาสตร์เฉลิมพระเกียรติ สาขาการพยาบาลศัลยกรรมเฉพาะทางและควบคุมโรคติดเชื้อ</w:t></w:r>
+</w:p>
+<w:p>
+  <w:r><w:rPr><w:rFonts w:ascii="TH Sarabun New" w:hAnsi="TH Sarabun New" w:eastAsia="Wingdings" w:cs="TH Sarabun New"/></w:rPr><w:t>❑</w:t></w:r>
+</w:p>
+</w:body></w:document>"#
+    );
+    let styles = format!(
+        r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:styles xmlns:w="{W}"><w:docDefaults><w:rPrDefault><w:rPr><w:lang w:val="en-US" w:eastAsia="en-US" w:bidi="th-TH"/></w:rPr></w:rPrDefault></w:docDefaults></w:styles>"#
+    );
+    let settings = format!(
+        r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:settings xmlns:w="{W}"><w:themeFontLang w:val="en-US" w:bidi="th-TH"/></w:settings>"#
+    );
+    let pkg = zip(&[
+        ("_rels/.rels", root_rels.as_bytes()),
+        ("word/_rels/document.xml.rels", doc_rels.as_bytes()),
+        ("word/document.xml", document.as_bytes()),
+        ("word/styles.xml", styles.as_bytes()),
+        ("word/settings.xml", settings.as_bytes()),
+    ]);
+
+    let doc = wordcraft_docx::read(&pkg).expect("read");
+    let saved = wordcraft_docx::write(&doc).expect("write");
+    let parts = unzip(&saved);
+    let xml = parts.get("word/document.xml").unwrap();
+
+    // 1. Spurious <w:rtl w:val="0"/> and stale w:eastAsia="Sarabun" are gone; Wingdings stays!
+    assert!(!xml.contains(r#"<w:rtl w:val="0"/>"#), "spurious rtl=0 must be stripped on LTR Thai runs: {xml}");
+    assert!(!xml.contains(r#"w:eastAsia="Sarabun""#), "stale eastAsia=Sarabun must align to TH Sarabun New: {xml}");
+    assert!(xml.contains(r#"w:eastAsia="Wingdings""#), "Wingdings symbol font must be preserved: {xml}");
+
+    // 2. Round-trip inspection of every paragraph & split run.
+    let reread = wordcraft_docx::read(&saved).expect("reread");
+    let p0 = reread.body[0].as_para().unwrap();
+    assert_eq!(p0.plain_text(), "ชื่อโครงการวิจัย");
+    assert_eq!(p0.runs[0].props.cs, Some(true), "Thai run must carry <w:cs/> for MS Word [MS-OI29500]");
+    assert_eq!(p0.runs[0].props.bold, Some(true));
+    assert_eq!(p0.runs[0].props.bold_cs, Some(true), "bold Thai run must carry <w:bCs/> alongside <w:cs/>");
+    assert_eq!(p0.runs[0].props.lang.as_deref(), Some("th-TH"));
+    assert_eq!(p0.runs[0].props.lang_bidi.as_deref(), Some("th-TH"));
+    assert_eq!(p0.mark.cs, Some(true), "Thai-ending paragraph mark must carry <w:cs/>");
+    assert_eq!(p0.mark.lang_bidi.as_deref(), Some("th-TH"));
+
+    let p1 = reread.body[1].as_para().unwrap();
+    assert_eq!(p1.plain_text(), "ของภาวะ Anticoagulation Dilemma ที่แนวทางปฏิบัติไม่อาจตอบได้");
+    assert_eq!(p1.runs.len(), 3, "mixed Thai+English run must split cleanly into Thai / Latin / Thai");
+    assert_eq!(p1.runs[0].props.cs, Some(true));
+    assert_eq!(p1.runs[0].props.lang_bidi.as_deref(), Some("th-TH"));
+    assert_eq!(p1.runs[1].props.cs, None, "English segment must stay non-CS so Word spell-checks it as en-US");
+    assert_ne!(p1.runs[1].props.lang.as_deref(), Some("th-TH"));
+    assert_eq!(p1.runs[2].props.cs, Some(true));
+    assert_eq!(p1.runs[2].props.lang_bidi.as_deref(), Some("th-TH"));
+
+    let p2 = reread.body[2].as_para().unwrap();
+    assert_eq!(p2.plain_text(), "\tสังกัด โรงพยาบาลธรรมศาสตร์เฉลิมพระเกียรติ สาขาการพยาบาลศัลยกรรมเฉพาะทางและควบคุมโรคติดเชื้อ");
+    for run in &p2.runs {
+        assert_eq!(run.props.cs, Some(true), "every Thai run under thaiDistribute must carry <w:cs/>");
+        assert_eq!(run.props.lang.as_deref(), Some("th-TH"));
+        assert_eq!(run.props.lang_bidi.as_deref(), Some("th-TH"));
+    }
+
+    // 3. Typing English after a previously-saved Thai run (which carries cs=true & lang=th-TH)
+    // must automatically demote the English segment back to non-CS en-US on next save.
+    let mut edited = reread.clone();
+    let wordcraft_doc::Block::Para(p_edit) = std::sync::Arc::make_mut(&mut edited.body[0]) else {
+        panic!("expected paragraph");
+    };
+    let end = p_edit.len();
+    let thai_props = p_edit.runs[0].props.clone();
+    p_edit.insert_text(end, " (Proposal)", &thai_props).unwrap();
+    let saved2 = wordcraft_docx::write(&edited).expect("write edited");
+    let reread2 = wordcraft_docx::read(&saved2).expect("reread edited");
+    let p0_2 = reread2.body[0].as_para().unwrap();
+    assert_eq!(p0_2.plain_text(), "ชื่อโครงการวิจัย (Proposal)");
+    assert_eq!(p0_2.runs.len(), 2);
+    assert_eq!(p0_2.runs[0].props.cs, Some(true));
+    assert_eq!(p0_2.runs[1].props.cs, None, "newly typed English after Thai run must not stay CS");
+    assert_eq!(p0_2.runs[1].props.lang.as_deref(), Some("en-US"));
+}
+
+#[test]
+fn embedded_thai_ttf_populates_font_table_panose_charset_family_pitch_sig() {
+    let ttf_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../../android/app/src/main/assets/fonts/THSarabunNew-Regular.ttf");
+    let Ok(ttf_bytes) = std::fs::read(&ttf_path) else {
+        return; // Only runs in full repo layout where Android font assets are present.
+    };
+    let mut doc = Document::new();
+    doc.apply_khiankrub_blank_defaults();
+    doc.settings.embed_fonts = true;
+    // Simulate a bare Google Docs fontTable.xml with no panose/charset/sig.
+    let bare_ft = format!(
+        r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:fonts xmlns:w="{W}"><w:font w:name="TH Sarabun New"/></w:fonts>"#
+    );
+    doc.passthrough.insert("word/fontTable.xml".into(), std::sync::Arc::new(bare_ft.into_bytes()));
+    let embed = wordcraft_docx::EmbedFont {
+        family: "TH Sarabun New".into(),
+        bold: false,
+        italic: false,
+        data: ttf_bytes,
+        subsetted: false,
+    };
+    let saved = wordcraft_docx::write_as_embedding(&doc, wordcraft_docx::Flavor::Document, &[embed]).expect("write embedding");
+    let parts = unzip(&saved);
+    let ft = parts.get("word/fontTable.xml").expect("fontTable.xml");
+    assert!(ft.contains(r#"<w:panose1 w:val="020B0500040200020003"/>"#), "missing panose1: {ft}");
+    assert!(ft.contains(r#"<w:charset w:val="DE"/>"#), "missing Thai charset DE: {ft}");
+    assert!(ft.contains(r#"<w:family w:val="swiss"/>"#), "missing family: {ft}");
+    assert!(ft.contains(r#"<w:pitch w:val="variable"/>"#), "missing pitch: {ft}");
+    assert!(ft.contains(r#"<w:sig w:usb0="A100006F""#), "missing sig: {ft}");
+    // Verify exact CT_Font element order: panose1 < charset < family < pitch < sig < embedRegular.
+    let p_pan = ft.find("<w:panose1").unwrap();
+    let p_cs = ft.find("<w:charset").unwrap();
+    let p_fam = ft.find("<w:family").unwrap();
+    let p_pit = ft.find("<w:pitch").unwrap();
+    let p_sig = ft.find("<w:sig").unwrap();
+    let p_emb = ft.find("<w:embedRegular").unwrap();
+    assert!(p_pan < p_cs && p_cs < p_fam && p_fam < p_pit && p_pit < p_sig && p_sig < p_emb, "CT_Font schema order violated: {ft}");
 }

@@ -93,6 +93,7 @@ pub(crate) fn font_table(doc: &Document, fonts: &[EmbedFont], taken: impl Fn(&st
                 break candidate;
             }
         };
+        let meta = ttf_font_meta(&font.data);
         let guid = new_guid();
         let mut data = font.data.clone();
         if let Some(key) = crate::fonts::font_key(&guid) {
@@ -116,6 +117,9 @@ pub(crate) fn font_table(doc: &Document, fonts: &[EmbedFont], taken: impl Fn(&st
             }
         };
         if let Some(entry) = entries.get_mut(at) {
+            if let Some(meta) = meta {
+                populate_missing_meta(entry, &meta);
+            }
             insert_embed(entry, embed, order);
         }
         parts.push((name, data));
@@ -137,6 +141,164 @@ pub(crate) fn font_table(doc: &Document, fonts: &[EmbedFont], taken: impl Fn(&st
 
 /// The embedding elements, in CT_Font's order.
 const EMBEDS: [&str; 4] = ["w:embedRegular", "w:embedBold", "w:embedItalic", "w:embedBoldItalic"];
+
+/// Full `CT_Font` child order (ECMA-376 Part 1, §17.8.3.10).
+const CT_FONT_ORDER: [&str; 11] = [
+    "w:altName",
+    "w:panose1",
+    "w:charset",
+    "w:family",
+    "w:notTrueType",
+    "w:pitch",
+    "w:sig",
+    "w:embedRegular",
+    "w:embedBold",
+    "w:embedItalic",
+    "w:embedBoldItalic",
+];
+
+struct TtfFontMeta {
+    panose1: Option<String>,
+    charset: &'static str,
+    family: &'static str,
+    pitch: Option<&'static str>,
+    sig: Option<[u32; 6]>,
+}
+
+/// Read `OS/2` and `post` metadata from an un-obfuscated TrueType/OpenType font so `fontTable.xml`
+/// carries `<w:panose1>`, `<w:charset>`, `<w:family>`, `<w:pitch>`, and `<w:sig>` even when the
+/// incoming file (e.g. Google Docs) stripped them. Microsoft Word relies on these for Thai
+/// complex-script font matching and shaping of embedded fonts.
+fn ttf_font_meta(data: &[u8]) -> Option<TtfFontMeta> {
+    if data.len() < 12 {
+        return None;
+    }
+    let sfnt = u32::from_be_bytes([data[0], data[1], data[2], data[3]]);
+    if sfnt != 0x0001_0000 && sfnt != u32::from_be_bytes(*b"OTTO") && sfnt != u32::from_be_bytes(*b"true") {
+        return None;
+    }
+    let num_tables = u16::from_be_bytes([data[4], data[5]]) as usize;
+    let mut os2: Option<&[u8]> = None;
+    let mut post: Option<&[u8]> = None;
+    for t in 0..num_tables.min(256) {
+        let off = 12 + t * 16;
+        let rec = data.get(off..off + 16)?;
+        let tag = &rec[0..4];
+        let toff = u32::from_be_bytes([rec[8], rec[9], rec[10], rec[11]]) as usize;
+        let tlen = u32::from_be_bytes([rec[12], rec[13], rec[14], rec[15]]) as usize;
+        let Some(slice) = toff.checked_add(tlen).and_then(|end| data.get(toff..end)) else { continue };
+        if tag == b"OS/2" {
+            os2 = Some(slice);
+        } else if tag == b"post" {
+            post = Some(slice);
+        }
+    }
+    let os2 = os2.filter(|s| s.len() >= 58)?;
+    let version = u16::from_be_bytes([os2[0], os2[1]]);
+    let family_class = i16::from_be_bytes([os2[30], os2[31]]);
+    let panose = &os2[32..42];
+    let panose1 = panose.iter().any(|&b| b != 0).then(|| {
+        let mut s = String::with_capacity(20);
+        for b in panose {
+            use std::fmt::Write;
+            let _ = write!(s, "{b:02X}");
+        }
+        s
+    });
+    let u32_at = |buf: &[u8], i: usize| u32::from_be_bytes([buf[i], buf[i + 1], buf[i + 2], buf[i + 3]]);
+    let usb0 = u32_at(os2, 42);
+    let usb1 = u32_at(os2, 46);
+    let usb2 = u32_at(os2, 50);
+    let usb3 = u32_at(os2, 54);
+    let (csb0, csb1) = if version >= 1 && os2.len() >= 86 { (u32_at(os2, 78), u32_at(os2, 82)) } else { (0, 0) };
+    let charset = if (csb0 & (1 << 16)) != 0 || (usb0 & (1 << 24)) != 0 {
+        "DE" // Windows CP874 / Thai
+    } else if (csb0 & (1 << 17)) != 0 {
+        "80" // Shift-JIS
+    } else if (csb0 & (1 << 18)) != 0 {
+        "86" // GB2312
+    } else if (csb0 & (1 << 19)) != 0 {
+        "81" // Hangul
+    } else if (csb0 & (1 << 20)) != 0 {
+        "88" // Big5
+    } else if (csb0 & (1 << 6)) != 0 {
+        "B2" // Arabic
+    } else if (csb0 & (1 << 5)) != 0 {
+        "B1" // Hebrew
+    } else if (csb0 & (1 << 2)) != 0 {
+        "CC" // Cyrillic
+    } else if (csb0 & (1 << 3)) != 0 {
+        "A1" // Greek
+    } else if (csb0 & (1 << 1)) != 0 {
+        "EE" // East Europe
+    } else if (csb0 & (1 << 8)) != 0 {
+        "A3" // Vietnamese
+    } else {
+        "00" // ANSI
+    };
+    let family = match (family_class >> 8) & 0xFF {
+        1..=7 => "roman",
+        8 => "swiss",
+        9 => "modern",
+        10 => "script",
+        12 => "decorative",
+        _ => match (panose[0], panose[1]) {
+            (2, 11..=15) => "swiss",
+            (2, 2..=10) => "roman",
+            (3, _) => "script",
+            (4, _) => "decorative",
+            _ => "auto",
+        },
+    };
+    let pitch = post.filter(|p| p.len() >= 16).map(|p| if u32_at(p, 12) != 0 { "fixed" } else { "variable" });
+    let sig_vals = [usb0, usb1, usb2, usb3, csb0, csb1];
+    let sig = sig_vals.iter().any(|&v| v != 0).then_some(sig_vals);
+    Some(TtfFontMeta { panose1, charset, family, pitch, sig })
+}
+
+fn ct_font_rank(name: &str) -> usize {
+    CT_FONT_ORDER.iter().position(|n| *n == name).unwrap_or(CT_FONT_ORDER.len())
+}
+
+fn insert_ct_font_child(entry: &mut El, el: El) {
+    if entry.kids.iter().any(|n| matches!(n, Node::El(c) if c.name == el.name)) {
+        return;
+    }
+    let r = ct_font_rank(&el.name);
+    let pos = entry.kids.iter().position(|n| matches!(n, Node::El(c) if ct_font_rank(&c.name) > r));
+    match pos {
+        Some(i) => entry.kids.insert(i, Node::El(el)),
+        None => entry.kids.push(Node::El(el)),
+    }
+}
+
+fn populate_missing_meta(entry: &mut El, meta: &TtfFontMeta) {
+    if let Some(p) = &meta.panose1 {
+        insert_ct_font_child(entry, El { name: "w:panose1".into(), attrs: vec![("w:val".into(), p.clone())], kids: Vec::new() });
+    }
+    insert_ct_font_child(entry, El { name: "w:charset".into(), attrs: vec![("w:val".into(), meta.charset.into())], kids: Vec::new() });
+    insert_ct_font_child(entry, El { name: "w:family".into(), attrs: vec![("w:val".into(), meta.family.into())], kids: Vec::new() });
+    if let Some(pitch) = meta.pitch {
+        insert_ct_font_child(entry, El { name: "w:pitch".into(), attrs: vec![("w:val".into(), pitch.into())], kids: Vec::new() });
+    }
+    if let Some([u0, u1, u2, u3, c0, c1]) = meta.sig {
+        insert_ct_font_child(
+            entry,
+            El {
+                name: "w:sig".into(),
+                attrs: vec![
+                    ("w:usb0".into(), format!("{u0:08X}")),
+                    ("w:usb1".into(), format!("{u1:08X}")),
+                    ("w:usb2".into(), format!("{u2:08X}")),
+                    ("w:usb3".into(), format!("{u3:08X}")),
+                    ("w:csb0".into(), format!("{c0:08X}")),
+                    ("w:csb1".into(), format!("{c1:08X}")),
+                ],
+                kids: Vec::new(),
+            },
+        );
+    }
+}
 
 /// A font table entry without the fonts it embedded, and without anything outside the
 /// WordprocessingML namespace (whose declarations this table doesn't repeat).

@@ -1,27 +1,29 @@
 # เขียนครับ สำหรับ Android (KhianKrub for Android)
 
-แอปพลิเคชันแก้ไขและอ่านเอกสาร `.docx` / `.odt` / `.doc` / `.rtf` / `.txt` / `.md` สำหรับ **Android 11 ขึ้นไป** (`minSdk = 30`, `targetSdk = 35`, เวอร์ชันปัจจุบัน `0.21.1-android.18`) พัฒนาต่อยอดจากซอร์สโค้ดและเอนจินเอกสารภาษาไทยของ **คุณชานนท์ สาระสุข (@chanonss)** ในโครงการต้นทาง [chanonss/kruboffice-desktop](https://github.com/chanonss/kruboffice-desktop) (`sources/khiankrub` v0.21.1) ด้วยสถาปัตยกรรม **Native Kotlin + Jetpack Compose + Rust Engine ผ่าน UniFFI**
+แอปพลิเคชันแก้ไขและอ่านเอกสาร `.docx` / `.odt` / `.doc` / `.rtf` / `.txt` / `.md` สำหรับ **Android 11 ขึ้นไป** (`minSdk = 30`, `targetSdk = 35`, เวอร์ชันปัจจุบัน `0.21.1-android.19`) พัฒนาต่อยอดจากซอร์สโค้ดและเอนจินเอกสารภาษาไทยของ **คุณชานนท์ สาระสุข (@chanonss)** ในโครงการต้นทาง [chanonss/kruboffice-desktop](https://github.com/chanonss/kruboffice-desktop) (`sources/khiankrub` v0.21.1) ด้วยสถาปัตยกรรม **Native Kotlin + Jetpack Compose + Rust Engine ผ่าน UniFFI**
 
 ---
 
 ## ดาวน์โหลดไฟล์ติดตั้ง APK (คลิกโหลดจากหน้าแรกได้เลย)
 
-เผยแพร่ชุดล่าสุดที่ **[Release v0.21.1-android.18](https://github.com/nathaphanm-cloud/khiankrub-android/releases/tag/v0.21.1-android.18)** · อ่านประวัติการเปลี่ยนแปลงทั้งหมดใน **[CHANGELOG.md](CHANGELOG.md)**:
+เผยแพร่ชุดล่าสุดที่ **[Release v0.21.1-android.19](https://github.com/nathaphanm-cloud/khiankrub-android/releases/tag/v0.21.1-android.19)** · อ่านประวัติการเปลี่ยนแปลงทั้งหมดใน **[CHANGELOG.md](CHANGELOG.md)**:
 
 | ไฟล์ APK | เหมาะสำหรับเครื่อง | ขนาด | ดาวน์โหลด |
 | :--- | :--- | ---: | :--- |
-| **`KhianKrub-0.21.1-v18-arm64-v8a.apk`** | **มือถือ / แท็บเล็ต Android 11+ ทั่วไป (แนะนำ)** เช่น Xiaomi, Samsung, Redmi Pad | ~79.2 MB | **[ดาวน์โหลด APK (arm64-v8a)](https://github.com/nathaphanm-cloud/khiankrub-android/releases/download/v0.21.1-android.18/KhianKrub-0.21.1-v18-arm64-v8a.apk)** |
-| **`KhianKrub-0.21.1-android11-universal.apk`** | รวมทุกสถาปัตยกรรม (`arm64-v8a`, `armeabi-v7a`, `x86_64`) | ~143.4 MB | **[ดาวน์โหลด APK (Universal)](https://github.com/nathaphanm-cloud/khiankrub-android/releases/download/v0.21.1-android.18/KhianKrub-0.21.1-android11-universal.apk)** |
-| **`KhianKrub-0.21.1-android11-armeabi-v7a.apk`** | เครื่อง ARM 32-bit | ~71.2 MB | **[ดาวน์โหลด APK (armeabi-v7a)](https://github.com/nathaphanm-cloud/khiankrub-android/releases/download/v0.21.1-android.18/KhianKrub-0.21.1-android11-armeabi-v7a.apk)** |
-| **`KhianKrub-0.21.1-android11-x86_64.apk`** | Emulator / แท็บเล็ต x86_64 | ~83.3 MB | **[ดาวน์โหลด APK (x86_64)](https://github.com/nathaphanm-cloud/khiankrub-android/releases/download/v0.21.1-android.18/KhianKrub-0.21.1-android11-x86_64.apk)** |
-| **`SHA256SUMS.txt`** | ไฟล์ตรวจสอบความถูกต้อง (SHA-256) | 528 B | **[ดาวน์โหลด SHA256SUMS.txt](https://github.com/nathaphanm-cloud/khiankrub-android/releases/download/v0.21.1-android.18/SHA256SUMS.txt)** |
+| **`KhianKrub-0.21.1-v19-arm64-v8a.apk`** | **มือถือ / แท็บเล็ต Android 11+ ทั่วไป (แนะนำ)** เช่น Xiaomi, Samsung, Redmi Pad | ~79.2 MB | **[ดาวน์โหลด APK (arm64-v8a)](https://github.com/nathaphanm-cloud/khiankrub-android/releases/download/v0.21.1-android.19/KhianKrub-0.21.1-v19-arm64-v8a.apk)** |
+| **`KhianKrub-0.21.1-android11-universal.apk`** | รวมทุกสถาปัตยกรรม (`arm64-v8a`, `armeabi-v7a`, `x86_64`) | ~143.4 MB | **[ดาวน์โหลด APK (Universal)](https://github.com/nathaphanm-cloud/khiankrub-android/releases/download/v0.21.1-android.19/KhianKrub-0.21.1-android11-universal.apk)** |
+| **`KhianKrub-0.21.1-android11-armeabi-v7a.apk`** | เครื่อง ARM 32-bit | ~71.2 MB | **[ดาวน์โหลด APK (armeabi-v7a)](https://github.com/nathaphanm-cloud/khiankrub-android/releases/download/v0.21.1-android.19/KhianKrub-0.21.1-android11-armeabi-v7a.apk)** |
+| **`KhianKrub-0.21.1-android11-x86_64.apk`** | Emulator / แท็บเล็ต x86_64 | ~83.3 MB | **[ดาวน์โหลด APK (x86_64)](https://github.com/nathaphanm-cloud/khiankrub-android/releases/download/v0.21.1-android.19/KhianKrub-0.21.1-android11-x86_64.apk)** |
+| **`SHA256SUMS.txt`** | ไฟล์ตรวจสอบความถูกต้อง (SHA-256) | 528 B | **[ดาวน์โหลด SHA256SUMS.txt](https://github.com/nathaphanm-cloud/khiankrub-android/releases/download/v0.21.1-android.19/SHA256SUMS.txt)** |
 
 > **หมายเหตุการลงนาม APK:** `release` build ในชุดนี้ลงนามด้วย debug keystore มาตรฐานของ Android SDK เพื่อให้ติดตั้งทดสอบบนเครื่องจริงได้ทันที หากต้องการเผยแพร่ขึ้น Google Play Store หรืออัปเดตระยะยาว กรุณาตั้งค่า `signingConfigs` ด้วย release keystore ของคุณเองใน `android/app/build.gradle.kts`
 > **ทำไมไฟล์ `.apk` ถึงอยู่นอกรายการโฟลเดอร์:** GitHub จำกัดขนาดไฟล์ใน Git ปกติไม่เกิน 100 MB (ไฟล์ Universal มีขนาด ~143 MB) จึงเก็บไฟล์ `.apk` ไว้ใน **GitHub Releases** และวางลิงก์ดาวน์โหลดตรงไว้บนหน้าแรกนี้แทนครับ
 
 ## ความสามารถเด่น
 - **เรนเดอร์เอกสารแม่นยำและลื่นไหล:** ใช้เอนจินจัดหน้าภาษาไทย + Vello CPU renderer แบบ layout-diff strip patch และ triple-buffered swapchain
-- **เข้ากันได้ข้ามเครื่องมือ (MS Word 2021 / Google Docs / เขียนครับ):** รองรับ `TH Sarabun PSK` / `TH Sarabun New` แบบ metric-compatible โดยไม่แก้ชื่อฟอนต์ต้นฉบับ, คงแท็กภาษา OOXML (`en-US` + `bidi="th-TH"` + `themeFontLang`) ไม่ให้ MS Word ขีดเส้นแดงตรวจคำผิดพลาด และมีคำสั่ง **`ปรับรูปแบบไทยสำหรับ Word (กระจายไทย)`** ในเมนูเพิ่มเติม
+- **เข้ากันได้ข้ามเครื่องมือเต็มรูปแบบ (MS Word 2021 / Google Docs / เขียนครับ):**
+  - แยก run ภาษาไทยและภาษาอังกฤษที่ขอบเขตสคริปต์อัตโนมัติทุกครั้งที่บันทึก พร้อมใส่ `<w:cs/>`, `<w:lang w:val="th-TH" w:bidi="th-TH"/>` และซิงก์ `<w:bCs/>`/`<w:iCs/>`/`<w:szCs>` ตามสเปก Microsoft (`[MS-OI29500]` §17.3.2.20) ทำให้ MS Word 2021 ตรวจคำสะกดไทย–อังกฤษแยกภาษาได้ถูกต้อง ตัดคำไทยอัตโนมัติ และจัด `Thai Distributed` โดยไม่ฉีกสระ/วรรณยุกต์ออกจากพยัญชนะ
+  - รองรับ `TH Sarabun PSK` / `TH Sarabun New` แบบ metric-compatible โดยไม่แก้ชื่อฟอนต์ต้นฉบับ, ล้าง `w:eastAsia` ที่ค้างจาก Google Docs, เติมเมทาดาทา `panose1`/`charset="DE"`/`sig` ใน `word/fontTable.xml` สำหรับฟอนต์ที่ฝัง และมีคำสั่ง **`ปรับรูปแบบไทยสำหรับ Word (กระจายไทย)`** ในเมนูเพิ่มเติม
 - **แถบเดียวครบทั้งไม้บรรทัด แท็บ และหัว/ท้ายกระดาษ (เปิด/ปิดได้):**
   - ลากปรับเยื้องบรรทัดแรก/ซ้าย/ขวาบนไม้บรรทัดพร้อมเส้นไกด์แนวตั้ง, วาง/ลาก/ลบ Tab Stop 5 ชนิด (ซ้าย/กลาง/ขวา/ทศนิยม/เส้นกั้น), เส้นนำแท็บ (Leader) และปุ่ม `Tab` ด่วน (`ซม.` / `นิ้ว`)
   - **แก้ไขหัวกระดาษ / ท้ายกระดาษ และเลขหน้าได้ทันที:** แตะตรงข้อความ/เลขหน้าที่มีอยู่ หรือดับเบิลแทปที่ขอบบน/ล่างเพื่อเข้าแก้ไข พร้อมเส้นประแบ่งขอบเขตและป้ายภาษาไทย, แทรกเลขหน้า (บน/ล่าง/หน้า X จาก Y), เปลี่ยนรูปแบบตัวเลข (`1,2,3` / `๑,๒,๓` / `ก,ข,ค` / `i,ii,iii`), ตั้งเลขเริ่มต้น (`Start At`) หรือนับต่อจากส่วนก่อน, หน้าแรกต่างกัน, หน้าคู่–คี่ต่างกัน และซ่อนเลขหน้าเฉพาะหน้านี้

@@ -119,6 +119,8 @@ pub(crate) struct Writer<'d> {
     /// Linked text boxes: part id → (`wps:txbx`/`wps:linkedTxbx` id, seq; 0 for the box holding
     /// the text).
     txbx_links: HashMap<u32, (u32, u32)>,
+    /// Whether this document uses Thai text or Thai default/theme fonts (cached once per write).
+    thai_doc: bool,
 }
 
 const CT_WML: &str = "application/vnd.openxmlformats-officedocument.wordprocessingml.";
@@ -196,6 +198,7 @@ fn write_parts_with(doc: &Document, flavor: Flavor, fonts: Option<&[EmbedFont]>)
             .enumerate()
             .flat_map(|(n, c)| c.iter().enumerate().map(move |(seq, id)| (*id, (n as u32 + 1, seq as u32))))
             .collect(),
+        thai_doc: doc_uses_thai(doc),
     };
     wr.assign_media();
     wr.embeds.reserve_media(wr.media_files.values());
@@ -741,7 +744,7 @@ fn file_style_name(name: &str) -> String {
 }
 
 /// Does `name` identify a Thai font family (used to decide Thai OOXML language/theme defaults)?
-fn is_thai_font_name(name: &str) -> bool {
+pub(crate) fn is_thai_font_name(name: &str) -> bool {
     let f = name.trim().to_ascii_lowercase();
     f.starts_with("th ")
         || f.contains("sarabun")
@@ -752,21 +755,35 @@ fn is_thai_font_name(name: &str) -> bool {
         || f.contains("thai")
 }
 
-fn blocks_have_thai(blocks: &Blocks, depth: usize) -> bool {
+pub(crate) fn is_rtl_script_char(c: char) -> bool {
+    matches!(
+        c,
+        '\u{0590}'..='\u{05FF}' // Hebrew
+            | '\u{0600}'..='\u{06FF}' // Arabic
+            | '\u{0700}'..='\u{074F}' // Syriac
+            | '\u{0750}'..='\u{077F}' // Arabic Supplement
+            | '\u{0780}'..='\u{07BF}' // Thaana
+            | '\u{08A0}'..='\u{08FF}' // Arabic Extended-A
+            | '\u{FB1D}'..='\u{FDFF}' // Presentation Forms
+            | '\u{FE70}'..='\u{FEFF}' // Arabic Presentation Forms-B
+    )
+}
+
+fn blocks_match_char(blocks: &Blocks, pred: fn(char) -> bool, depth: usize) -> bool {
     if depth > 16 {
         return false;
     }
     for b in blocks {
         match &**b {
             wordcraft_doc::Block::Para(p) => {
-                if p.text.chars().any(|c| ('\u{0E00}'..='\u{0E7F}').contains(&c)) {
+                if p.text.chars().any(pred) {
                     return true;
                 }
             }
             wordcraft_doc::Block::Table(t) => {
                 for row in &t.rows {
                     for cell in &row.cells {
-                        if blocks_have_thai(&cell.blocks, depth + 1) {
+                        if blocks_match_char(&cell.blocks, pred, depth + 1) {
                             return true;
                         }
                     }
@@ -777,10 +794,19 @@ fn blocks_have_thai(blocks: &Blocks, depth: usize) -> bool {
     false
 }
 
+fn is_thai_char(c: char) -> bool {
+    ('\u{0E00}'..='\u{0E7F}').contains(&c)
+}
+
+pub(crate) fn doc_uses_rtl_script(doc: &Document) -> bool {
+    blocks_match_char(&doc.body, is_rtl_script_char, 0)
+        || doc.parts.values().any(|p| blocks_match_char(&p.blocks, is_rtl_script_char, 0))
+}
+
 /// Does `doc` contain Thai text or Thai default/theme fonts? Used to ensure saved `.docx` files
 /// carry proper Thai complex-script metadata (`w:lang/@w:bidi="th-TH"` and `w:themeFontLang`) so
 /// Microsoft Word activates Thai dictionary word-breaking and proofing cleanly.
-fn doc_uses_thai(doc: &Document) -> bool {
+pub(crate) fn doc_uses_thai(doc: &Document) -> bool {
     if doc.styles.default_chr.lang_bidi.as_deref().is_some_and(|l| l.to_ascii_lowercase().starts_with("th"))
         || doc.styles.default_chr.font.as_deref().is_some_and(is_thai_font_name)
         || doc.styles.default_chr.font_cs.as_deref().is_some_and(is_thai_font_name)
@@ -789,14 +815,16 @@ fn doc_uses_thai(doc: &Document) -> bool {
     {
         return true;
     }
-    if blocks_have_thai(&doc.body, 0) {
+    if blocks_match_char(&doc.body, is_thai_char, 0) {
         return true;
     }
-    doc.parts.values().any(|p| blocks_have_thai(&p.blocks, 0))
+    doc.parts.values().any(|p| blocks_match_char(&p.blocks, is_thai_char, 0))
 }
 
 fn styles_xml(doc: &Document) -> Vec<u8> {
     let s = &doc.styles;
+    let thai_doc = doc_uses_thai(doc);
+    let thai_without_rtl = thai_doc && !doc_uses_rtl_script(doc);
     let mut w = W::new();
     let ns = xml::body_ns();
     let ns_refs: Vec<(&str, &str)> = ns.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
@@ -810,7 +838,7 @@ fn styles_xml(doc: &Document) -> Vec<u8> {
         // DEFAULT_FONT_SIZE, so writing nothing would change the size on reopening.
         chr.size = Some(wordcraft_doc::props::DEFAULT_FONT_SIZE);
     }
-    if doc_uses_thai(doc) && chr.lang_bidi.is_none() {
+    if thai_doc && (chr.lang_bidi.is_none() || (thai_without_rtl && chr.lang_bidi.as_deref().is_some_and(|l| l.eq_ignore_ascii_case("ar-SA")))) {
         // Ensure Word activates Thai complex-script proofing & dictionary line-breaking,
         // including when healing files exported by Google Docs (`<w:lang w:val="en"/>`).
         chr.lang_bidi = Some("th-TH".into());
@@ -838,13 +866,13 @@ fn styles_xml(doc: &Document) -> Vec<u8> {
     // Kinds whose default style the file named (`w:default`); the English ids stand in otherwise.
     let flagged: Vec<StyleKind> = s.styles.iter().filter(|st| st.default).map(|st| st.kind).collect();
     for st in &s.styles {
-        style_xml(&mut w, st, &flagged);
+        style_xml(&mut w, st, &flagged, thai_without_rtl);
     }
     w.close("w:styles");
     w.into_bytes()
 }
 
-fn style_xml(w: &mut W, st: &Style, flagged: &[StyleKind]) {
+fn style_xml(w: &mut W, st: &Style, flagged: &[StyleKind], sync_thai_cs: bool) {
     let ty = match st.kind {
         StyleKind::Paragraph => "paragraph",
         StyleKind::Character => "character",
@@ -898,8 +926,19 @@ fn style_xml(w: &mut W, st: &Style, flagged: &[StyleKind]) {
         w.close("w:pPr");
     }
     if props::has_rpr(&st.chr) && st.kind != StyleKind::Numbering {
+        let mut st_chr = st.chr.clone();
+        if sync_thai_cs && st_chr.cs != Some(true) {
+            // In Thai documents where Thai runs carry `<w:cs/>` for MS Word proofing, styles that
+            // declare `<w:b/>`/`<w:i/>` without `<w:bCs/>`/`<w:iCs/>` would otherwise draw plain.
+            if st_chr.bold.is_some() && st_chr.bold_cs.is_none() {
+                st_chr.bold_cs = st_chr.bold;
+            }
+            if st_chr.italic.is_some() && st_chr.italic_cs.is_none() {
+                st_chr.italic_cs = st_chr.italic;
+            }
+        }
         w.open("w:rPr", &[]);
-        props::rpr_inner(w, &st.chr);
+        props::rpr_inner(w, &st_chr);
         w.close("w:rPr");
     }
     if let Some(t) = &st.table {

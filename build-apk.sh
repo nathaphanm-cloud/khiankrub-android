@@ -49,8 +49,9 @@ stage_apk() {
   sync "${2}.tmp"
   mv -f "${2}.tmp" "$2"
 }
+rm -f "$ROOT_DIR/dist"/KhianKrub-0.21.1-v*.apk
 stage_apk "$ROOT_DIR/android/app/build/outputs/apk/release/app-arm64-v8a-release.apk" \
-  "$ROOT_DIR/dist/KhianKrub-0.21.1-v18-arm64-v8a.apk"
+  "$ROOT_DIR/dist/KhianKrub-0.21.1-v19-arm64-v8a.apk"
 stage_apk "$ROOT_DIR/android/app/build/outputs/apk/release/app-universal-release.apk" \
   "$ROOT_DIR/dist/KhianKrub-0.21.1-android11-universal.apk"
 stage_apk "$ROOT_DIR/android/app/build/outputs/apk/release/app-arm64-v8a-release.apk" \

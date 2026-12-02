@@ -4,6 +4,26 @@
 
 ---
 
+## [0.21.1-android.19] - 2026-12-02
+
+### แก้ไขปัญหา (Fixed — แก้ขาดปัญหาไฟล์ `.docx` จากเขียนครับเปิดใน MS Word 2021 แล้วเพี้ยน)
+- **แก้ต้นเหตุหลักที่ MS Word 2021 มองข้อความไทยเป็น `English (United States)`, ขีดเส้นแดงทุกคำไทย, ไม่ตัดคำไทย และยืดสระ/วรรณยุกต์แยกจากพยัญชนะใน `Thai Distributed` (`ส ั ง ก ั ด`):**
+  - ตามสเปกอย่างเป็นทางการของ Microsoft (`[MS-OI29500]` §17.3.2.20 และ `[MS-DOC]` `sprmPJc = 9`) Word จะใช้ค่า `w:lang/@w:bidi="th-TH"` เฉพาะกับ `<w:r>` ที่มีแท็ก **`<w:cs/>`** (หรือ `<w:rtl/>`) เท่านั้น — แม้ `docDefaults` และ `settings.xml` จะมี `th-TH` แล้ว แต่ถ้า run ภาษาไทยไม่มี `<w:cs/>` Word 2021 จะถอยกลับไปใช้ `en-US` ทำให้ตรวจคำสะกดผิดทั้งหมด ไม่เปิด Thai word-breaker และยืด `thaiDistribute` ทีละ code point จนสระ/วรรณยุกต์แยกออกจากพยัญชนะ
+  - ปรับตัวเขียน OOXML (`engine/crates/docx/src/write/story.rs`) ให้แยก run ภาษาไทยและภาษาอังกฤษที่ขอบเขตสคริปต์อัตโนมัติทุกครั้งที่บันทึก (และปรับ `p.mark` ของย่อหน้าภาษาไทยด้วย):
+    - **run ภาษาไทย:** ใส่ `<w:cs/>` + `<w:lang w:val="th-TH" w:bidi="th-TH"/>` พร้อมซิงก์ค่า `<w:bCs/>`, `<w:iCs/>`, `<w:szCs>`, `w:rFonts/@w:cs` จากสมบัติของ run/style เพื่อไม่ให้ตัวหนา/ตัวเอียง/ขนาดฟอนต์ภาษาไทยหายใน MS Word (WordCraft #4852) และลบ `<w:rtl w:val="0"/>` ส่วนเกินบนย่อหน้าซ้าย-ไป-ขวา
+    - **run ภาษาอังกฤษ/ละติน** (เช่น `(Proposal)`, `Anticoagulation Dilemma`, `From Latent Conditions...`): แยกออกเป็น run ไม่ใช่ CS (`en-US`) เพื่อไม่ให้ถูกขีดเส้นแดงด้วยพจนานุกรมไทย และเมื่อพิมพ์ภาษาอังกฤษต่อท้าย run ภาษาไทยที่บันทึกมาก่อน ระบบจะปรับกลับเป็น `en-US` อัตโนมัติในการบันทึกครั้งถัดไป
+  - คงการทำงานเดิม 100% สำหรับเอกสารภาษา RTL (อาหรับ/ฮีบรู), แทร็กเชนจ์ (`w:rPrChange`) และฟอนต์สัญลักษณ์/CJK (เช่น `Wingdings`, `SimSun`)
+- **แก้ฟอนต์เพี้ยนจากค่า `w:eastAsia` ค้างและเมทาดาทา `word/fontTable.xml` ไม่สมบูรณ์:**
+  - ปรับ `format.font` (`engine/crates/engine/src/cmd/format.rs`), `para.fixThaiWordCompat` (`engine/crates/engine/src/cmd/para.rs`) และตัวเขียน `document.xml` ให้ล้าง/ปรับค่า `w:eastAsia` ที่ค้างเป็นฟอนต์ไทยเก่า (เช่น `w:eastAsia="Sarabun"` ที่ติดมาจาก Google Docs ทั้งที่ตั้งฟอนต์หลักเป็น `TH Sarabun New`) โดยไม่กระทบฟอนต์ CJK หรือ `Wingdings`
+  - ปรับ `engine/crates/docx/src/write/font_embed.rs` ให้อ่านตาราง `OS/2` และ `post` จากไฟล์ฟอนต์ TrueType ที่ฝังไว้ แล้วเติม `<w:panose1>`, `<w:charset w:val="DE"/>`, `<w:family>`, `<w:pitch>` และ `<w:sig>` ใน `word/fontTable.xml` ตามลำดับสคีมา ECMA-376 `CT_Font` ทุกครั้งที่ต้นฉบับไม่มีข้อมูลเหล่านี้
+  - ปรับ `styles_xml` (`engine/crates/docx/src/write/mod.rs`) ให้ซ่อม `w:bidi="ar-SA"` ใน `docDefaults` ของเอกสารภาษาไทยล้วน และซิงก์ `<w:bCs/>`/`<w:iCs/>` บนสไตล์หัวข้อ (เช่น `Heading2`–`Heading5`, `Title`)
+
+### การทดสอบ (Verification)
+- เพิ่มชุดทดสอบอัตโนมัติใน `engine/crates/docx/tests/thai_compat.rs` (5 เคส) และ `engine/crates/khiankrub-ffi/src/lib.rs` (9 เคส) ครอบคลุมการแยก run ไทย/อังกฤษ, `<w:cs/>`, `<w:bCs/>`, `<w:lang w:val="th-TH" w:bidi="th-TH"/>`, ลบ `<w:rtl w:val="0"/>`, ปรับ `w:eastAsia` ค้าง และเติม `panose1`/`charset`/`sig` ใน `fontTable.xml`
+- ทดสอบ round-trip ไฟล์จริง 16 หน้า (24,616 ตัวอักษร) สองรอบติดกัน: ข้อความครบ 100%, `document.xml` ตรงกันระดับไบต์ในรอบที่สอง และตรวจลำดับสคีมา `CT_RPr`/`CT_Font` ผ่าน 0 ข้อผิดพลาด
+
+---
+
 ## [0.21.1-android.18] - 2026-12-02
 
 ### แก้ไขปัญหา (Fixed)

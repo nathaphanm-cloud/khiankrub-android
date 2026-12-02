@@ -338,11 +338,29 @@ fn font(s: &mut Session, v: &Value) -> CmdResult {
         if let Some(n) = &name {
             c.font = Some(n.clone());
             c.font_cs = Some(n.clone());
+            // Replace stale Thai font_ea (e.g. `w:eastAsia="Sarabun"` left behind by Google Docs)
+            // when the user picks a new font, while preserving genuine CJK/symbol `font_ea`.
+            if ea.is_none()
+                && c.font_ea.as_deref().is_some_and(is_thai_font_name)
+            {
+                c.font_ea = Some(n.clone());
+            }
         }
         if let Some(n) = &ea {
             c.font_ea = Some(n.clone());
         }
     })
+}
+
+fn is_thai_font_name(name: &str) -> bool {
+    let f = name.trim().to_ascii_lowercase();
+    f.starts_with("th ")
+        || f.contains("sarabun")
+        || f.contains("angsana")
+        || f.contains("cordia")
+        || f.contains("browallia")
+        || f.contains("leelawadee")
+        || f.contains("thai")
 }
 
 fn size(s: &mut Session, v: &Value) -> CmdResult {

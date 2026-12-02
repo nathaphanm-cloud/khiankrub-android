@@ -167,7 +167,10 @@ impl Writer<'_> {
             .filter_map(|(idx, tag)| idx.filter(|i| self.rev_kind(Some(*i)).is_some_and(|k| k != RevisionKind::Format)).map(|i| (i, tag)))
             .map(|(i, tag)| (i, self.rev_tag(i, tag)))
             .collect();
-        let has_mark = super::props::has_rpr(&p.mark) || !mark_revs.is_empty() || p.mark.fmt_change.is_some();
+        let para_bidi = self.doc.styles.resolve_para(&p.props).bidi;
+        let para_mark_adjusted = self.adjusted_para_mark(p, para_bidi);
+        let mark_props = para_mark_adjusted.as_ref().unwrap_or(&p.mark);
+        let has_mark = super::props::has_rpr(mark_props) || !mark_revs.is_empty() || mark_props.fmt_change.is_some();
         if !pp.is_empty() || has_mark || section.is_some() {
             w.open("w:pPr", &[]);
             let num_change = pp.num_change.as_ref().map(|c| {
@@ -186,8 +189,8 @@ impl Writer<'_> {
                         w.empty(tag, &[("w:id", &id), ("w:author", &author), ("w:date", &date)]);
                     }
                 }
-                rpr_inner(w, &p.mark);
-                if let Some(ch) = p.mark.fmt_change.as_deref() {
+                rpr_inner(w, mark_props);
+                if let Some(ch) = mark_props.fmt_change.as_deref() {
                     self.rpr_change(w, ch);
                 }
                 w.close("w:rPr");
@@ -284,6 +287,8 @@ impl Writer<'_> {
             }
         }
 
+        let para_bidi = self.doc.styles.resolve_para(&p.props).bidi;
+        let para_style = p.props.style.as_deref();
         let mut open_link: Option<String> = None;
         let mut i = 0;
         while i < pieces.len() {
@@ -339,20 +344,7 @@ impl Writer<'_> {
                     let moves = self.moves_of(props);
                     self.move_ranges(w, &moves);
                     self.rev_open(w, props);
-                    w.open("w:r", &[]);
-                    self.rpr(w, props);
-                    for (pc, _) in pieces.get(i..j).unwrap_or(&[]) {
-                        match pc {
-                            Piece::Text(t) if !t.is_empty() => w.leaf(if del { "w:delText" } else { "w:t" }, &[("xml:space", "preserve")], t),
-                            Piece::Tab => w.empty("w:tab", &[]),
-                            Piece::Br(None) => w.empty("w:br", &[]),
-                            Piece::Br(Some(t)) => w.empty("w:br", &[("w:type", t)]),
-                            Piece::NbHyphen => w.empty("w:noBreakHyphen", &[]),
-                            Piece::SoftHyphen => w.empty("w:softHyphen", &[]),
-                            _ => {}
-                        }
-                    }
-                    w.close("w:r");
+                    self.write_simple_run_pieces(w, pieces.get(i..j).unwrap_or(&[]), props, para_style, para_bidi, del);
                     self.rev_close(w, props);
                     i = j.max(i + 1);
                 }
@@ -361,6 +353,235 @@ impl Writer<'_> {
         if open_link.is_some() {
             w.close("w:hyperlink");
         }
+    }
+
+    /// Normalize a paragraph mark's `w:rPr` for Thai MS Word compatibility (`<w:cs/>` +
+    /// `<w:lang w:val="th-TH" w:bidi="th-TH"/>`, stale mismatched Thai `font_ea` cleanup, and
+    /// stripping redundant `<w:rtl w:val="0"/>` on LTR paragraphs). Returns `None` when untouched.
+    fn adjusted_para_mark(&self, p: &Paragraph, para_bidi: bool) -> Option<CharProps> {
+        if !self.thai_doc || para_bidi || p.mark.fmt_change.is_some() || p.mark.cs == Some(false) || p.mark.rtl == Some(true) {
+            return None;
+        }
+        if p.text.chars().any(super::is_rtl_script_char) {
+            return None;
+        }
+        let has_thai = p.text.chars().any(is_thai_char);
+        let mut adj = p.mark.clone();
+        let mut changed = false;
+
+        if adj.rtl == Some(false) {
+            adj.rtl = None;
+            changed = true;
+        }
+        if clean_stale_thai_font_ea(&mut adj) {
+            changed = true;
+        }
+        // Only promote the paragraph mark to Thai CS when the paragraph contains Thai and ends
+        // with Thai (so English-ending lines like `(ภาษาอังกฤษ): ... Surgery` stay English at ¶).
+        if has_thai && last_strong_script(&p.text) == Some(RunScript::Thai) {
+            let eff = self.doc.styles.resolve_char(p.props.style.as_deref(), &p.mark);
+            if adj.cs.is_none() {
+                adj.cs = Some(true);
+                sync_cs_formatting(&mut adj, &p.mark, &eff);
+                changed = true;
+            }
+            if adj.lang_bidi.is_none() {
+                adj.lang_bidi = Some("th-TH".into());
+                changed = true;
+            }
+            if matches!(adj.lang.as_deref(), None | Some("en") | Some("en-US") | Some("th")) {
+                adj.lang = Some("th-TH".into());
+                changed = true;
+            }
+        }
+        changed.then_some(adj)
+    }
+
+    /// Emit a contiguous slice of simple run pieces (`Text`, `Tab`, `Br`, hyphens) as one or more
+    /// `<w:r>` runs. In Thai documents, mixed Thai/Latin text is split cleanly at script boundaries
+    /// so Thai runs carry `<w:cs/>` + `<w:lang w:val="th-TH" w:bidi="th-TH"/>` (required by
+    /// `[MS-OI29500]` §17.3.2.20 for Microsoft Word Thai proofing, word-breaking, and
+    /// `thaiDistribute`) while Latin runs stay non-CS English (`en-US`).
+    fn write_simple_run_pieces(
+        &mut self,
+        w: &mut W,
+        slice: &[(Piece<'_>, &CharProps)],
+        props: &CharProps,
+        para_style: Option<&str>,
+        para_bidi: bool,
+        del: bool,
+    ) {
+        if !self.thai_doc || props.fmt_change.is_some() || props.rtl == Some(true) {
+            self.write_raw_run_pieces(w, slice, props, del);
+            return;
+        }
+        // Any RTL script char (Arabic/Hebrew) in the slice keeps the run completely untouched.
+        let has_rtl_char = slice.iter().any(|(pc, _)| matches!(pc, Piece::Text(t) if t.chars().any(super::is_rtl_script_char)));
+        if has_rtl_char {
+            self.write_raw_run_pieces(w, slice, props, del);
+            return;
+        }
+
+        enum SubPiece<'a> {
+            Text(&'a str),
+            Tab,
+            Br(Option<&'static str>),
+            NbHyphen,
+            SoftHyphen,
+        }
+
+        let mut segments: Vec<(RunScript, Vec<SubPiece<'_>>)> = Vec::new();
+        let mut saw_thai = false;
+        let mut saw_latin = false;
+
+        fn push_sub<'a>(segments: &mut Vec<(RunScript, Vec<SubPiece<'a>>)>, script: RunScript, sp: SubPiece<'a>) {
+            if let Some((last_script, items)) = segments.last_mut()
+                && *last_script == script
+            {
+                items.push(sp);
+                return;
+            }
+            segments.push((script, vec![sp]));
+        }
+
+        for (pc, _) in slice {
+            match pc {
+                Piece::Text(t) if !t.is_empty() => {
+                    for (script, seg) in split_thai_latin_runs(t) {
+                        match script {
+                            RunScript::Thai => saw_thai = true,
+                            RunScript::Latin => saw_latin = true,
+                            RunScript::Other => {}
+                        }
+                        push_sub(&mut segments, script, SubPiece::Text(seg));
+                    }
+                }
+                Piece::Tab => {
+                    let cur = segments.last().map(|(s, _)| *s).unwrap_or(RunScript::Other);
+                    push_sub(&mut segments, cur, SubPiece::Tab);
+                }
+                Piece::Br(t) => {
+                    let cur = segments.last().map(|(s, _)| *s).unwrap_or(RunScript::Other);
+                    push_sub(&mut segments, cur, SubPiece::Br(*t));
+                }
+                Piece::NbHyphen => {
+                    let cur = segments.last().map(|(s, _)| *s).unwrap_or(RunScript::Other);
+                    push_sub(&mut segments, cur, SubPiece::NbHyphen);
+                }
+                Piece::SoftHyphen => {
+                    let cur = segments.last().map(|(s, _)| *s).unwrap_or(RunScript::Other);
+                    push_sub(&mut segments, cur, SubPiece::SoftHyphen);
+                }
+                _ => {}
+            }
+        }
+
+        // If the slice has a single strong script (e.g. `[Tab, Text("สังกัด")]` or
+        // `[Text("2."), Tab, Text("ชื่อหัวหน้าโครงการวิจัย ")]`), merge leading `Other` pieces
+        // into that single run so we don't emit unnecessary empty/tab-only runs.
+        if (saw_thai ^ saw_latin) && segments.len() > 1 {
+            let target = if saw_thai { RunScript::Thai } else { RunScript::Latin };
+            let mut merged: Vec<SubPiece<'_>> = Vec::new();
+            for (_, items) in segments {
+                merged.extend(items);
+            }
+            segments = vec![(target, merged)];
+        }
+
+        let was_split_mixed = saw_thai && saw_latin;
+        for (script, items) in segments {
+            let adjusted = self.adjust_run_props_for_script(props, para_style, para_bidi, script, was_split_mixed);
+            let run_props = adjusted.as_ref().unwrap_or(props);
+            w.open("w:r", &[]);
+            self.rpr(w, run_props);
+            for sp in items {
+                match sp {
+                    SubPiece::Text(t) if !t.is_empty() => w.leaf(if del { "w:delText" } else { "w:t" }, &[("xml:space", "preserve")], t),
+                    SubPiece::Tab => w.empty("w:tab", &[]),
+                    SubPiece::Br(None) => w.empty("w:br", &[]),
+                    SubPiece::Br(Some(t)) => w.empty("w:br", &[("w:type", t)]),
+                    SubPiece::NbHyphen => w.empty("w:noBreakHyphen", &[]),
+                    SubPiece::SoftHyphen => w.empty("w:softHyphen", &[]),
+                    _ => {}
+                }
+            }
+            w.close("w:r");
+        }
+    }
+
+    fn write_raw_run_pieces(&mut self, w: &mut W, slice: &[(Piece<'_>, &CharProps)], props: &CharProps, del: bool) {
+        w.open("w:r", &[]);
+        self.rpr(w, props);
+        for (pc, _) in slice {
+            match pc {
+                Piece::Text(t) if !t.is_empty() => w.leaf(if del { "w:delText" } else { "w:t" }, &[("xml:space", "preserve")], t),
+                Piece::Tab => w.empty("w:tab", &[]),
+                Piece::Br(None) => w.empty("w:br", &[]),
+                Piece::Br(Some(t)) => w.empty("w:br", &[("w:type", t)]),
+                Piece::NbHyphen => w.empty("w:noBreakHyphen", &[]),
+                Piece::SoftHyphen => w.empty("w:softHyphen", &[]),
+                _ => {}
+            }
+        }
+        w.close("w:r");
+    }
+
+    fn adjust_run_props_for_script(
+        &self,
+        props: &CharProps,
+        para_style: Option<&str>,
+        para_bidi: bool,
+        script: RunScript,
+        was_split_mixed: bool,
+    ) -> Option<CharProps> {
+        let mut adj = props.clone();
+        let mut changed = false;
+
+        if !para_bidi && adj.rtl == Some(false) {
+            adj.rtl = None;
+            changed = true;
+        }
+        if clean_stale_thai_font_ea(&mut adj) {
+            changed = true;
+        }
+
+        match script {
+            RunScript::Thai => {
+                if adj.cs != Some(false) {
+                    if adj.cs.is_none() {
+                        let eff = self.doc.styles.resolve_char(para_style, props);
+                        adj.cs = Some(true);
+                        sync_cs_formatting(&mut adj, props, &eff);
+                        changed = true;
+                    }
+                    if adj.lang_bidi.is_none() {
+                        adj.lang_bidi = Some("th-TH".into());
+                        changed = true;
+                    }
+                    if matches!(adj.lang.as_deref(), None | Some("en") | Some("en-US") | Some("th")) {
+                        adj.lang = Some("th-TH".into());
+                        changed = true;
+                    }
+                }
+            }
+            RunScript::Latin => {
+                // Pure Latin text split out of a mixed run (or typed right after a Thai run that
+                // carried `cs=true`/`lang=th-TH`) must stay non-CS English so Word spell-checks
+                // it with the English dictionary instead of Thai.
+                let had_thai_lang = matches!(adj.lang.as_deref(), Some("th") | Some("th-TH"));
+                if (was_split_mixed || had_thai_lang) && adj.cs == Some(true) {
+                    adj.cs = None;
+                    changed = true;
+                }
+                if matches!(adj.lang.as_deref(), Some("th") | Some("th-TH") | Some("en")) {
+                    adj.lang = Some("en-US".into());
+                    changed = true;
+                }
+            }
+            RunScript::Other => {}
+        }
+
+        changed.then_some(adj)
     }
 
     fn rev_kind(&self, idx: Option<u32>) -> Option<RevisionKind> {
@@ -1786,5 +2007,221 @@ fn frame_locks(w: &mut W, locked: bool) {
         w.close("wp:cNvGraphicFramePr");
     } else {
         w.empty("wp:cNvGraphicFramePr", &[]);
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RunScript {
+    Thai,
+    Latin,
+    Other,
+}
+
+fn is_thai_char(c: char) -> bool {
+    ('\u{0E00}'..='\u{0E7F}').contains(&c)
+}
+
+fn is_latin_letter(c: char) -> bool {
+    c.is_ascii_alphabetic() || ('\u{00C0}'..='\u{024F}').contains(&c) || ('\u{1E00}'..='\u{1EFF}').contains(&c)
+}
+
+fn is_opening_punct(c: char) -> bool {
+    matches!(c, '(' | '[' | '{' | '"' | '\'' | '“' | '‘')
+}
+
+fn is_closing_punct(c: char) -> bool {
+    matches!(c, ')' | ']' | '}' | '"' | '\'' | '”' | '’' | '.' | ',' | ':' | ';' | '!' | '?' | '%')
+}
+
+fn last_strong_script(s: &str) -> Option<RunScript> {
+    for c in s.chars().rev() {
+        if is_thai_char(c) {
+            return Some(RunScript::Thai);
+        }
+        if is_latin_letter(c) {
+            return Some(RunScript::Latin);
+        }
+    }
+    None
+}
+
+/// Split `s` at Thai ↔ Latin script boundaries so Microsoft Word receives dedicated `<w:cs/>`
+/// (`th-TH`) runs for Thai text and non-CS (`en-US`) runs for English text.
+/// Guaranteed: the concatenated slices equal `s` byte-for-byte.
+fn split_thai_latin_runs(s: &str) -> Vec<(RunScript, &str)> {
+    if s.is_empty() {
+        return Vec::new();
+    }
+    let mut has_thai = false;
+    let mut has_latin = false;
+    for c in s.chars() {
+        if is_thai_char(c) {
+            has_thai = true;
+        } else if is_latin_letter(c) {
+            has_latin = true;
+        }
+    }
+    if !has_thai {
+        return vec![(if has_latin { RunScript::Latin } else { RunScript::Other }, s)];
+    }
+    if !has_latin {
+        return vec![(RunScript::Thai, s)];
+    }
+
+    let chars: Vec<(usize, char)> = s.char_indices().collect();
+    let first = chars
+        .iter()
+        .find_map(|&(_, c)| {
+            if is_thai_char(c) {
+                Some(RunScript::Thai)
+            } else if is_latin_letter(c) {
+                Some(RunScript::Latin)
+            } else {
+                None
+            }
+        })
+        .unwrap_or(RunScript::Other);
+
+    let mut out: Vec<(RunScript, &str)> = Vec::new();
+    let mut cur = first;
+    let mut seg_start = 0usize;
+    let mut last_strong_idx: Option<usize> = None;
+
+    for (idx, &(byte_pos, c)) in chars.iter().enumerate() {
+        let cls = if is_thai_char(c) {
+            Some(RunScript::Thai)
+        } else if is_latin_letter(c) {
+            Some(RunScript::Latin)
+        } else {
+            None
+        };
+        if let Some(script) = cls {
+            if script != cur {
+                let split_byte = if cur == RunScript::Thai && script == RunScript::Latin {
+                    // Attach opening brackets/quotes directly touching the Latin word (e.g. `(Proposal)`).
+                    let mut b = idx;
+                    while b > 0 && chars[b - 1].0 >= seg_start && is_opening_punct(chars[b - 1].1) {
+                        b -= 1;
+                    }
+                    chars[b].0
+                } else {
+                    // Leaving Latin → Thai: keep closing punctuation directly touching the Latin word
+                    // (e.g. `(Active failures)`), and leave spaces/opening brackets for the Thai run.
+                    let mut end_idx = last_strong_idx.map(|i| i + 1).unwrap_or(idx);
+                    while end_idx < idx && is_closing_punct(chars[end_idx].1) {
+                        end_idx += 1;
+                    }
+                    if end_idx < chars.len() { chars[end_idx].0 } else { byte_pos }
+                };
+                if split_byte > seg_start {
+                    if let Some(seg) = s.get(seg_start..split_byte) {
+                        out.push((cur, seg));
+                    }
+                    seg_start = split_byte;
+                }
+                cur = script;
+            }
+            last_strong_idx = Some(idx);
+        }
+    }
+    if seg_start < s.len()
+        && let Some(seg) = s.get(seg_start..)
+    {
+        out.push((cur, seg));
+    }
+    out
+}
+
+/// Mirror Latin bold/italic/size/font into their complex-script twins when promoting a non-CS run
+/// to `<w:cs/>` so Microsoft Word never loses bold/italic/size/font on Thai text (WordCraft #4852).
+fn sync_cs_formatting(adj: &mut CharProps, orig: &CharProps, eff: &wordcraft_doc::resolve::ResolvedChar) {
+    if adj.bold_cs.is_none() {
+        if orig.bold.is_some() {
+            adj.bold_cs = orig.bold;
+        } else if eff.bold != eff.bold_cs {
+            adj.bold_cs = Some(eff.bold);
+        }
+    }
+    if adj.italic_cs.is_none() {
+        if orig.italic.is_some() {
+            adj.italic_cs = orig.italic;
+        } else if eff.italic != eff.italic_cs {
+            adj.italic_cs = Some(eff.italic);
+        }
+    }
+    if adj.size_cs.is_none() {
+        if orig.size.is_some() {
+            adj.size_cs = orig.size;
+        } else if (eff.size - eff.size_cs).abs() > 0.01 {
+            adj.size_cs = Some(eff.size);
+        }
+    }
+    if adj.font_cs.is_none() {
+        if orig.font.is_some() {
+            adj.font_cs = orig.font.clone();
+        } else if !eff.font.is_empty() && eff.font != eff.font_cs && super::is_thai_font_name(&eff.font) {
+            adj.font_cs = Some(eff.font.clone());
+        }
+    }
+}
+
+/// When a run carries a stale Thai font in `w:eastAsia` (e.g. `w:eastAsia="Sarabun"` left behind by
+/// Google Docs or a font change) that differs from its active `font_cs`/`font` (e.g. `"TH Sarabun New"`),
+/// align `w:eastAsia` to the active font so Word doesn't fall back to the mismatched font for
+/// ambiguous punctuation or embed unnecessary fonts. Genuine CJK and symbol fonts (e.g. `SimSun`,
+/// `Wingdings`) are left untouched.
+fn clean_stale_thai_font_ea(adj: &mut CharProps) -> bool {
+    let Some(ea) = adj.font_ea.as_deref() else { return false };
+    if !super::is_thai_font_name(ea) {
+        return false;
+    }
+    let primary = adj.font_cs.as_deref().or(adj.font.as_deref());
+    if let Some(p) = primary
+        && !p.eq_ignore_ascii_case(ea)
+    {
+        adj.font_ea = Some(p.to_string());
+        return true;
+    }
+    false
+}
+
+#[cfg(test)]
+mod thai_script_tests {
+    use super::*;
+
+    #[test]
+    fn splits_mixed_thai_and_latin_cleanly_without_losing_bytes() {
+        let cases: &[(&str, &[(RunScript, &str)])] = &[
+            ("ชื่อโครงการวิจัย", &[(RunScript::Thai, "ชื่อโครงการวิจัย")]),
+            ("(ภาษาไทย): ", &[(RunScript::Thai, "(ภาษาไทย): ")]),
+            ("From Latent Conditions", &[(RunScript::Latin, "From Latent Conditions")]),
+            ("0-2926-9999", &[(RunScript::Other, "0-2926-9999")]),
+            (
+                "แบบเสนอโครงการวิจัย (Proposal)",
+                &[(RunScript::Thai, "แบบเสนอโครงการวิจัย "), (RunScript::Latin, "(Proposal)")],
+            ),
+            (
+                "ของภาวะ Anticoagulation Dilemma ที่แนวทางปฏิบัติ",
+                &[
+                    (RunScript::Thai, "ของภาวะ "),
+                    (RunScript::Latin, "Anticoagulation Dilemma"),
+                    (RunScript::Thai, " ที่แนวทางปฏิบัติ"),
+                ],
+            ),
+            (
+                "(Active failures) และเงื่อนไขแฝง (Latent conditions)",
+                &[
+                    (RunScript::Latin, "(Active failures)"),
+                    (RunScript::Thai, " และเงื่อนไขแฝง "),
+                    (RunScript::Latin, "(Latent conditions)"),
+                ],
+            ),
+        ];
+        for (input, expected) in cases {
+            let got = split_thai_latin_runs(input);
+            assert_eq!(got.as_slice(), *expected, "input={input:?}");
+            let rejoined: String = got.iter().map(|(_, t)| *t).collect();
+            assert_eq!(rejoined, *input);
+        }
     }
 }

@@ -309,9 +309,67 @@ fn fix_thai_word_compat(s: &mut Session, _: &Value) -> CmdResult {
     if dchr.lang_ea.is_none() {
         dchr.lang_ea = Some("en-US".into());
     }
+    fn is_thai_font_name(name: &str) -> bool {
+        let f = name.trim().to_ascii_lowercase();
+        f.starts_with("th ")
+            || f.contains("sarabun")
+            || f.contains("angsana")
+            || f.contains("cordia")
+            || f.contains("browallia")
+            || f.contains("leelawadee")
+            || f.contains("thai")
+    }
+
+    fn clean_chr(c: &mut wordcraft_doc::props::CharProps, para_bidi: bool) -> bool {
+        let mut rc = false;
+        if !para_bidi && c.rtl == Some(false) {
+            c.rtl = None;
+            rc = true;
+        }
+        if c.lang.as_deref() == Some("en") {
+            c.lang = Some("en-US".into());
+            rc = true;
+        }
+        if let Some(ea) = c.font_ea.as_deref()
+            && is_thai_font_name(ea)
+            && let Some(primary) = c.font_cs.as_deref().or(c.font.as_deref())
+            && !primary.eq_ignore_ascii_case(ea)
+        {
+            c.font_ea = Some(primary.to_string());
+            rc = true;
+        }
+        if c.cs != Some(true) {
+            if c.bold.is_some() && c.bold_cs.is_none() {
+                c.bold_cs = c.bold;
+                rc = true;
+            }
+            if c.italic.is_some() && c.italic_cs.is_none() {
+                c.italic_cs = c.italic;
+                rc = true;
+            }
+            if c.size.is_some() && c.size_cs.is_none() {
+                c.size_cs = c.size;
+                rc = true;
+            }
+            if c.font.is_some() && c.font_cs.is_none() {
+                c.font_cs = c.font.clone();
+                rc = true;
+            }
+        }
+        rc
+    }
+
     for st in &mut s.doc.styles.styles {
         if st.chr.lang.as_deref() == Some("en") {
             st.chr.lang = Some("en-US".into());
+        }
+        if st.chr.cs != Some(true) {
+            if st.chr.bold.is_some() && st.chr.bold_cs.is_none() {
+                st.chr.bold_cs = st.chr.bold;
+            }
+            if st.chr.italic.is_some() && st.chr.italic_cs.is_none() {
+                st.chr.italic_cs = st.chr.italic;
+            }
         }
     }
 
@@ -336,25 +394,11 @@ fn fix_thai_word_compat(s: &mut Session, _: &Value) -> CmdResult {
                         *fixed_paras += 1;
                         changed = true;
                     }
-                    if !rp.bidi && p.mark.rtl == Some(false) {
-                        p.mark.rtl = None;
-                        changed = true;
-                    }
-                    if p.mark.lang.as_deref() == Some("en") {
-                        p.mark.lang = Some("en-US".into());
+                    if clean_chr(&mut p.mark, rp.bidi) {
                         changed = true;
                     }
                     for run in &mut p.runs {
-                        let mut rc = false;
-                        if !rp.bidi && run.props.rtl == Some(false) {
-                            run.props.rtl = None;
-                            rc = true;
-                        }
-                        if run.props.lang.as_deref() == Some("en") {
-                            run.props.lang = Some("en-US".into());
-                            rc = true;
-                        }
-                        if rc {
+                        if clean_chr(&mut run.props, rp.bidi) {
                             *cleaned_runs += 1;
                             changed = true;
                         }
