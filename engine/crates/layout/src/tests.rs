@@ -6670,6 +6670,68 @@ fn highlight_fill_is_marked_as_a_text_background() {
     assert!(glyphs.iter().any(|(t, bg)| t.contains("Plain") && bg.is_none()), "{glyphs:?}");
 }
 
+/// Contiguous highlight/shading clusters of the same color on a line must emit ONE merged fill rect
+/// rather than per-cluster rectangles (prevents vertical anti-aliasing seams on screen and in PDFs).
+#[test]
+fn highlight_merges_contiguous_clusters_into_single_rect_per_color_span() {
+    use wordcraft_doc::props::{Align, Highlight};
+    let gray = wordcraft_doc::CharProps { highlight: Some(Highlight::Gray25), ..Default::default() };
+    let yellow = wordcraft_doc::CharProps { highlight: Some(Highlight::Yellow), ..Default::default() };
+    let mut p = wordcraft_doc::Paragraph::with_text("โปรดระบุที่มาของขนาดตัวอย่าง ", gray.clone());
+    let off = p.len();
+    p.insert_text(off, "เน้นสีเหลือง", &yellow).unwrap();
+    p.props.align = Some(Align::ThaiDistribute);
+    let mut d = Document::from_text("x");
+    d.body = vec![wordcraft_doc::para_block(p)];
+    let l = lay(&d);
+    let items = display::page_display(&d, &l.pages[0], &display::DisplayOptions::default());
+    let bg_fills: Vec<(wordcraft_doc::Rgb, f32)> = items
+        .iter()
+        .filter_map(|i| match i {
+            display::Draw::Fill { rect, color, text_bg: true, .. } => Some((*color, rect.w)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(bg_fills.len(), 2, "expected 1 merged rect per contiguous highlight color, got: {bg_fills:?}");
+    assert_eq!(bg_fills[0].0, wordcraft_doc::Rgb(192, 192, 192));
+    assert_eq!(bg_fills[1].0, wordcraft_doc::Rgb(255, 255, 0));
+    assert!(bg_fills[0].1 > 20.0 && bg_fills[1].1 > 10.0);
+
+    // Also verify wrapped multi-line ThaiDistribute (where Thai justification actively stretches gaps
+    // between clusters): each wrapped line must still emit exactly 1 seamless highlight fill rect.
+    let mut wrapped = wordcraft_doc::Paragraph::with_text("การคำนวณขนาดตัวอย่าง ", wordcraft_doc::CharProps::default());
+    let woff = wrapped.len();
+    wrapped
+        .insert_text(
+            woff,
+            "(โปรดระบุที่มาของขนาดตัวอย่างในแต่ละกลุ่ม หากใช้สูตรสำเร็จหรือโปรแกรมคอมพิวเตอร์คำนวณ กรุณาระบุค่าตัวแปรที่นำมาคำนวณ พร้อมเอกสารอ้างอิงหรือที่มาของค่าตัวแปรนั้น)",
+            &gray,
+        )
+        .unwrap();
+    wrapped.props.align = Some(Align::ThaiDistribute);
+    let mut d2 = Document::from_text("x");
+    d2.body = vec![wordcraft_doc::para_block(wrapped)];
+    let l2 = lay(&d2);
+    let items2 = display::page_display(&d2, &l2.pages[0], &display::DisplayOptions::default());
+    let mut line_ys: Vec<i32> = Vec::new();
+    let mut rect_count = 0usize;
+    for item in &items2 {
+        if let display::Draw::Fill { rect, color, text_bg: true, .. } = item {
+            assert_eq!(*color, wordcraft_doc::Rgb(192, 192, 192));
+            assert!(rect.w > 40.0, "highlight rect unexpectedly narrow (per-cluster chop?): {rect:?}");
+            line_ys.push((rect.y * 10.0).round() as i32);
+            rect_count += 1;
+        }
+    }
+    assert!(rect_count >= 2, "expected highlighted Thai paragraph to wrap onto >=2 lines, got {rect_count}");
+    let unique_ys: std::collections::BTreeSet<i32> = line_ys.iter().copied().collect();
+    assert_eq!(
+        rect_count,
+        unique_ys.len(),
+        "each wrapped ThaiDistribute line must emit exactly 1 merged highlight rect, got y-positions: {line_ys:?}"
+    );
+}
+
 /// #1252 review: an underline and strikethrough on a highlighted run carry the highlight, like
 /// its glyphs; other lines (here a paragraph border) don't.
 #[test]

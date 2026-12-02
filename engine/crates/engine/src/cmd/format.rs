@@ -453,7 +453,13 @@ fn highlight(s: &mut Session, v: &Value) -> CmdResult {
                 || format!("{h:?}").eq_ignore_ascii_case(c)
         })
         .ok_or_else(|| CmdError::Params(format!("unknown highlight colour `{c}`")))?;
-    apply(s, &|x| x.highlight = Some(h))
+    let clear_shading = p::bool(v, "clearShading").unwrap_or(false) && h == Highlight::None;
+    apply(s, &|x| {
+        x.highlight = Some(h);
+        if clear_shading {
+            x.shading = None;
+        }
+    })
 }
 
 fn change_case(s: &mut Session, v: &Value) -> CmdResult {

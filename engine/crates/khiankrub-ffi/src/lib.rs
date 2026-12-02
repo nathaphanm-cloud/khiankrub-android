@@ -156,7 +156,12 @@ pub struct EditorState {
     pub italic: bool,
     pub underline: bool,
     pub strike: bool,
+    pub superscript: bool,
+    pub subscript: bool,
     pub text_color_hex: Option<String>,
+    pub highlight_hex: Option<String>,
+    pub style_id: String,
+    pub style_name: String,
     pub align: String,
     pub is_bulleted: bool,
     pub is_numbered: bool,
@@ -1091,7 +1096,16 @@ impl Inner {
             italic: fmt.get("italic").and_then(Value::as_bool).unwrap_or(false),
             underline: fmt.get("underline").and_then(Value::as_bool).unwrap_or(false),
             strike: fmt.get("strike").and_then(Value::as_bool).unwrap_or(false),
+            superscript: fmt.get("superscript").and_then(Value::as_bool).unwrap_or(false),
+            subscript: fmt.get("subscript").and_then(Value::as_bool).unwrap_or(false),
             text_color_hex: fmt.get("color").and_then(Value::as_str).map(str::to_string),
+            highlight_hex: fmt
+                .get("highlight")
+                .and_then(Value::as_str)
+                .or_else(|| fmt.get("shading").and_then(Value::as_str))
+                .map(str::to_string),
+            style_id: fmt.get("style").and_then(Value::as_str).unwrap_or("Normal").to_string(),
+            style_name: fmt.get("styleName").and_then(Value::as_str).unwrap_or("Normal").to_string(),
             align: align_str,
             is_bulleted,
             is_numbered,
@@ -2374,6 +2388,30 @@ mod tests {
         assert_eq!(p.runs[0].props.cs, Some(true));
         assert_eq!(p.runs[1].props.cs, None);
         assert_eq!(p.runs[2].props.cs, Some(true));
+    }
+
+    #[test]
+    fn highlight_picker_clear_shading_and_style_state_roundtrip() {
+        let doc = DocumentSession::new_thai_blank();
+        doc.commit_text("ข้อความทดสอบไฮไลต์และสไตล์".into()).unwrap();
+        doc.run_command("select.all".into(), "{}".into()).unwrap();
+
+        let st_hl = doc.run_command("format.highlight".into(), json!({"color": "yellow"}).to_string()).unwrap();
+        assert_eq!(st_hl.highlight_hex.as_deref(), Some("FFFF00"));
+
+        // Clear both highlight and any character shading in one undoable command.
+        doc.run_command("format.shading".into(), json!({"color": "E5E7EB"}).to_string()).unwrap();
+        let st_cleared = doc
+            .run_command("format.highlight".into(), json!({"color": "none", "clearShading": true}).to_string())
+            .unwrap();
+        assert_eq!(st_cleared.highlight_hex, None);
+
+        let st_h1 = doc.run_command("para.style".into(), json!({"style": "Heading1"}).to_string()).unwrap();
+        assert_eq!(st_h1.style_id, "Heading1");
+
+        let st_sup = doc.run_command("format.superscript".into(), "{}".into()).unwrap();
+        assert!(st_sup.superscript);
+        assert!(!st_sup.subscript);
     }
 }
 

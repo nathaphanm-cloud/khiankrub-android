@@ -851,7 +851,28 @@ fn lines(
                 }
             }
         }
-        // Backgrounds first: highlight and character shading; character borders group equal adjacent borders.
+        // Backgrounds first: merge contiguous highlight and character-shading runs of the same
+        // color into a single seamless rect (prevents anti-aliasing hairline seams / chopped
+        // rectangles between clusters on screen and in exported PDFs, especially under
+        // `thaiDistribute`); character borders group equal adjacent borders the same way.
+        let flush_bg = |open_bg: &mut Option<(Rgb, Vec<(f32, f32)>)>, out: &mut Vec<Draw>| {
+            let Some((color, mut boxes)) = open_bg.take() else { return };
+            boxes.sort_by(|a, b| a.0.total_cmp(&b.0));
+            let mut merged: Vec<(f32, f32)> = Vec::new();
+            for (a, b) in boxes {
+                if b <= a {
+                    continue;
+                }
+                match merged.last_mut() {
+                    Some(last) if a <= last.1 + 0.05 => last.1 = last.1.max(b),
+                    _ => merged.push((a, b)),
+                }
+            }
+            for (x0, x1) in merged {
+                out.push(Draw::Fill { rect: Rect::new(x0, top, x1 - x0, line.height), color, alpha, text_bg: true });
+            }
+        };
+        let mut open_bg: Option<(Rgb, Vec<(f32, f32)>)> = None;
         let mut open: Option<(Border, f32, f32)> = None;
         for k in line.c0..line.c1 {
             let (Some(c), Some(cx), Some(nx)) = (pl.clusters.get(k), line.cl_left(k), line.cl_right(k)) else { continue };
@@ -859,8 +880,20 @@ fn lines(
             if c.kind == ClKind::Marker {
                 continue;
             }
-            if let Some(h) = st.rc.highlight.or(st.rc.shading) {
-                out.push(Draw::Fill { rect: Rect::new(x + cx, top, (nx - cx).max(0.0), line.height), color: h, alpha, text_bg: true });
+            let h = st.rc.highlight.or(st.rc.shading);
+            match (open_bg.as_mut(), h) {
+                (Some((oc, boxes)), Some(hc)) if *oc == hc => {
+                    if nx > cx {
+                        boxes.push((x + cx, x + nx));
+                    }
+                }
+                (_, Some(hc)) => {
+                    flush_bg(&mut open_bg, out);
+                    open_bg = Some((hc, if nx > cx { vec![(x + cx, x + nx)] } else { Vec::new() }));
+                }
+                (_, None) => {
+                    flush_bg(&mut open_bg, out);
+                }
             }
             let b = st.rc.border;
             if let Some((ob, x0, x1)) = open.as_mut()
@@ -876,6 +909,7 @@ fn lines(
             }
             open = b.map(|b| (b, x + cx, x + nx));
         }
+        flush_bg(&mut open_bg, out);
         if let Some((ob, x0, x1)) = open {
             char_box(&ob, x0, x1, top, bottom, alpha, out);
         }

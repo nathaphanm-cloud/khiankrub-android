@@ -9,6 +9,7 @@ export PATH="$HOME/.cargo/bin:$JAVA_HOME/bin:$ANDROID_HOME/platform-tools:$PATH"
 
 echo "[1/5] Running Rust unit tests..."
 cargo test --manifest-path "$ROOT_DIR/engine/Cargo.toml" -p khiankrub-ffi
+cargo test --manifest-path "$ROOT_DIR/engine/Cargo.toml" -p wordcraft-layout highlight
 cargo test --manifest-path "$ROOT_DIR/engine/Cargo.toml" -p wordcraft-engine -- cmd::hf::tests cmd::page_number::tests
 cargo test --manifest-path "$ROOT_DIR/engine/Cargo.toml" -p wordcraft-fonts fontdb::tests
 cargo test --manifest-path "$ROOT_DIR/engine/Cargo.toml" -p wordcraft-fonts word::tests
@@ -51,7 +52,7 @@ stage_apk() {
 }
 rm -f "$ROOT_DIR/dist"/KhianKrub-0.21.1-v*.apk
 stage_apk "$ROOT_DIR/android/app/build/outputs/apk/release/app-arm64-v8a-release.apk" \
-  "$ROOT_DIR/dist/KhianKrub-0.21.1-v19-arm64-v8a.apk"
+  "$ROOT_DIR/dist/KhianKrub-0.21.1-v20-arm64-v8a.apk"
 stage_apk "$ROOT_DIR/android/app/build/outputs/apk/release/app-universal-release.apk" \
   "$ROOT_DIR/dist/KhianKrub-0.21.1-android11-universal.apk"
 stage_apk "$ROOT_DIR/android/app/build/outputs/apk/release/app-arm64-v8a-release.apk" \

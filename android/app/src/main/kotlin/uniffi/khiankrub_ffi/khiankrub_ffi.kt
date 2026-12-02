@@ -2304,7 +2304,17 @@ data class EditorState (
     , 
     var `strike`: kotlin.Boolean
     , 
+    var `superscript`: kotlin.Boolean
+    , 
+    var `subscript`: kotlin.Boolean
+    , 
     var `textColorHex`: kotlin.String?
+    , 
+    var `highlightHex`: kotlin.String?
+    , 
+    var `styleId`: kotlin.String
+    , 
+    var `styleName`: kotlin.String
     , 
     var `align`: kotlin.String
     , 
@@ -2360,7 +2370,12 @@ public object FfiConverterTypeEditorState: FfiConverterRustBuffer<EditorState> {
             FfiConverterBoolean.read(buf),
             FfiConverterBoolean.read(buf),
             FfiConverterBoolean.read(buf),
+            FfiConverterBoolean.read(buf),
+            FfiConverterBoolean.read(buf),
             FfiConverterOptionalString.read(buf),
+            FfiConverterOptionalString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
             FfiConverterString.read(buf),
             FfiConverterBoolean.read(buf),
             FfiConverterBoolean.read(buf),
@@ -2393,7 +2408,12 @@ public object FfiConverterTypeEditorState: FfiConverterRustBuffer<EditorState> {
             FfiConverterBoolean.allocationSize(value.`italic`) +
             FfiConverterBoolean.allocationSize(value.`underline`) +
             FfiConverterBoolean.allocationSize(value.`strike`) +
+            FfiConverterBoolean.allocationSize(value.`superscript`) +
+            FfiConverterBoolean.allocationSize(value.`subscript`) +
             FfiConverterOptionalString.allocationSize(value.`textColorHex`) +
+            FfiConverterOptionalString.allocationSize(value.`highlightHex`) +
+            FfiConverterString.allocationSize(value.`styleId`) +
+            FfiConverterString.allocationSize(value.`styleName`) +
             FfiConverterString.allocationSize(value.`align`) +
             FfiConverterBoolean.allocationSize(value.`isBulleted`) +
             FfiConverterBoolean.allocationSize(value.`isNumbered`) +
@@ -2425,7 +2445,12 @@ public object FfiConverterTypeEditorState: FfiConverterRustBuffer<EditorState> {
             FfiConverterBoolean.write(value.`italic`, buf)
             FfiConverterBoolean.write(value.`underline`, buf)
             FfiConverterBoolean.write(value.`strike`, buf)
+            FfiConverterBoolean.write(value.`superscript`, buf)
+            FfiConverterBoolean.write(value.`subscript`, buf)
             FfiConverterOptionalString.write(value.`textColorHex`, buf)
+            FfiConverterOptionalString.write(value.`highlightHex`, buf)
+            FfiConverterString.write(value.`styleId`, buf)
+            FfiConverterString.write(value.`styleName`, buf)
             FfiConverterString.write(value.`align`, buf)
             FfiConverterBoolean.write(value.`isBulleted`, buf)
             FfiConverterBoolean.write(value.`isNumbered`, buf)

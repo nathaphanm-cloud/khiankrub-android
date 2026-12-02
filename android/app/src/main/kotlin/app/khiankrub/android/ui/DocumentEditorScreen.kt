@@ -64,6 +64,7 @@ import androidx.compose.material.icons.automirrored.filled.FormatListBulleted
 import androidx.compose.material.icons.automirrored.filled.KeyboardTab
 import androidx.compose.material.icons.automirrored.filled.Redo
 import androidx.compose.material.icons.automirrored.filled.Undo
+import androidx.compose.material.icons.filled.BorderColor
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCopy
@@ -90,6 +91,7 @@ import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.KeyboardHide
 import androidx.compose.material.icons.filled.Layers
 import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.PictureAsPdf
 import androidx.compose.material.icons.filled.Print
 import androidx.compose.material.icons.filled.RotateRight
@@ -99,6 +101,7 @@ import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.SelectAll
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Straighten
+import androidx.compose.material.icons.filled.Style
 import androidx.compose.material.icons.filled.Tag
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.Visibility
@@ -363,7 +366,13 @@ private data class OptimisticFormat(
     val italic: Boolean? = null,
     val underline: Boolean? = null,
     val strike: Boolean? = null,
+    val superscript: Boolean? = null,
+    val subscript: Boolean? = null,
     val textColorHex: String? = null,
+    val highlightHex: String? = null,
+    val highlightCleared: Boolean = false,
+    val styleId: String? = null,
+    val styleName: String? = null,
     val align: String? = null,
     val lineSpacing: Float? = null,
 )
@@ -373,6 +382,8 @@ private enum class ActiveSheet {
     FONT_FAMILY,
     FONT_SIZE,
     TEXT_COLOR,
+    HIGHLIGHT,
+    FONT_STYLE_HUB,
     ALIGNMENT,
     LINE_SPACING,
     NUMBERING,
@@ -461,7 +472,16 @@ fun DocumentEditorScreen(
     val effItalic = activeOpt?.italic ?: state.italic
     val effUnderline = activeOpt?.underline ?: state.underline
     val effStrike = activeOpt?.strike ?: state.strike
+    val effSuperscript = activeOpt?.superscript ?: state.superscript
+    val effSubscript = activeOpt?.subscript ?: state.subscript
     val effColorHex = activeOpt?.textColorHex ?: state.textColorHex ?: "auto"
+    val effHighlightHex = when {
+        activeOpt?.highlightCleared == true -> null
+        activeOpt?.highlightHex != null -> activeOpt.highlightHex
+        else -> state.highlightHex
+    }
+    val effStyleId = activeOpt?.styleId ?: state.styleId
+    val effStyleName = activeOpt?.styleName ?: state.styleName
     val effAlign = activeOpt?.align ?: state.align
     val effSpacing = activeOpt?.lineSpacing ?: state.lineSpacing
 
@@ -1209,6 +1229,14 @@ fun DocumentEditorScreen(
                                 )
                                 if (!isViewOnly) {
                                     DropdownMenuItem(
+                                        text = { Text("ฟอนต์ สี ไฮไลต์ และสไตล์…") },
+                                        leadingIcon = { Icon(Icons.Default.Palette, contentDescription = null) },
+                                        onClick = {
+                                            showOverflowMenu = false
+                                            openSheetFast(ActiveSheet.FONT_STYLE_HUB)
+                                        },
+                                    )
+                                    DropdownMenuItem(
                                         text = { Text("หัวกระดาษ / ท้ายกระดาษ / เลขหน้า…") },
                                         leadingIcon = { Icon(Icons.Default.Tag, contentDescription = null) },
                                         onClick = {
@@ -1332,6 +1360,10 @@ fun DocumentEditorScreen(
                             italic = effItalic,
                             underline = effUnderline,
                             strike = effStrike,
+                            textColorHex = effColorHex,
+                            highlightHex = effHighlightHex,
+                            styleId = effStyleId,
+                            styleName = effStyleName,
                             align = effAlign,
                             isBulleted = state.isBulleted,
                             isNumbered = state.isNumbered,
@@ -1369,6 +1401,7 @@ fun DocumentEditorScreen(
                                     )
                                 }
                             },
+                            onOpenStyleHub = { openSheetFast(ActiveSheet.FONT_STYLE_HUB) },
                             onOpenFontSheet = { openSheetFast(ActiveSheet.FONT_FAMILY) },
                             onOpenSizeSheet = { openSheetFast(ActiveSheet.FONT_SIZE) },
                             onToggleBold = {
@@ -1388,6 +1421,7 @@ fun DocumentEditorScreen(
                                 runCmd("format.strikethrough")
                             },
                             onOpenColorSheet = { openSheetFast(ActiveSheet.TEXT_COLOR) },
+                            onOpenHighlightSheet = { openSheetFast(ActiveSheet.HIGHLIGHT) },
                             onOpenAlignSheet = { openSheetFast(ActiveSheet.ALIGNMENT) },
                             onToggleThaiDistribute = {
                                 updateOptimisticFmt { it.copy(align = "thaiDistribute") }
@@ -2482,13 +2516,110 @@ fun DocumentEditorScreen(
                                     runCmd("format.size", JSONObject().put("size", size.toDouble()))
                                 },
                             )
-                            ActiveSheet.TEXT_COLOR -> TextColorPickerSheet(
-                                currentHex = effColorHex,
-                                onSelect = { hex ->
+                            ActiveSheet.TEXT_COLOR,
+                            ActiveSheet.HIGHLIGHT,
+                            ActiveSheet.FONT_STYLE_HUB -> FontStyleHighlightSheet(
+                                initialTab = when (activeSheet) {
+                                    ActiveSheet.FONT_STYLE_HUB -> FontHubTab.STYLES
+                                    else -> FontHubTab.COLOR_HIGHLIGHT
+                                },
+                                highlightFirst = activeSheet != ActiveSheet.TEXT_COLOR,
+                                fontName = effFontName,
+                                fontSize = effFontSize,
+                                bold = effBold,
+                                italic = effItalic,
+                                underline = effUnderline,
+                                strike = effStrike,
+                                superscript = effSuperscript,
+                                subscript = effSubscript,
+                                textColorHex = effColorHex,
+                                highlightHex = effHighlightHex,
+                                styleId = effStyleId,
+                                styleName = effStyleName,
+                                onSelectHighlight = { ooxmlColor, hex ->
+                                    updateOptimisticFmt { it.copy(highlightHex = hex, highlightCleared = false) }
+                                    runCmd("format.highlight", JSONObject().put("color", ooxmlColor))
+                                },
+                                onClearHighlight = {
+                                    updateOptimisticFmt { it.copy(highlightHex = null, highlightCleared = true) }
+                                    runCmd(
+                                        "format.highlight",
+                                        JSONObject().put("color", "none").put("clearShading", true),
+                                    )
+                                },
+                                onSelectTextColor = { hex ->
                                     updateOptimisticFmt { it.copy(textColorHex = hex) }
-                                    activeSheet = ActiveSheet.NONE
                                     runCmd("format.color", JSONObject().put("color", hex))
                                 },
+                                onOpenFontPicker = {
+                                    fontCatalog = FontManager.peekCatalog()
+                                    activeSheet = ActiveSheet.FONT_FAMILY
+                                },
+                                onImportFont = {
+                                    activeSheet = ActiveSheet.NONE
+                                    onImportFont()
+                                },
+                                onOpenSizePicker = { activeSheet = ActiveSheet.FONT_SIZE },
+                                onSelectSize = { size ->
+                                    updateOptimisticFmt { it.copy(fontSize = size) }
+                                    runCmd("format.size", JSONObject().put("size", size.toDouble()))
+                                },
+                                onGrowFont = { runCmd("format.growFont") },
+                                onShrinkFont = { runCmd("format.shrinkFont") },
+                                onToggleBold = {
+                                    updateOptimisticFmt { it.copy(bold = !effBold) }
+                                    runCmd("format.bold")
+                                },
+                                onToggleItalic = {
+                                    updateOptimisticFmt { it.copy(italic = !effItalic) }
+                                    runCmd("format.italic")
+                                },
+                                onToggleUnderline = {
+                                    updateOptimisticFmt { it.copy(underline = !effUnderline) }
+                                    runCmd("format.underline")
+                                },
+                                onToggleStrike = {
+                                    updateOptimisticFmt { it.copy(strike = !effStrike) }
+                                    runCmd("format.strikethrough")
+                                },
+                                onToggleSuperscript = {
+                                    val next = !effSuperscript
+                                    updateOptimisticFmt { it.copy(superscript = next, subscript = if (next) false else effSubscript) }
+                                    runCmd("format.superscript")
+                                },
+                                onToggleSubscript = {
+                                    val next = !effSubscript
+                                    updateOptimisticFmt { it.copy(subscript = next, superscript = if (next) false else effSuperscript) }
+                                    runCmd("format.subscript")
+                                },
+                                onToggleThaiDigits = { runCmd("format.thaiDigits") },
+                                onSelectStyle = { sid, thaiLabel ->
+                                    updateOptimisticFmt { it.copy(styleId = sid, styleName = thaiLabel) }
+                                    runCmd("para.style", JSONObject().put("style", sid))
+                                },
+                                onClearFormatting = {
+                                    updateOptimisticFmt {
+                                        it.copy(
+                                            bold = false,
+                                            italic = false,
+                                            underline = false,
+                                            strike = false,
+                                            superscript = false,
+                                            subscript = false,
+                                            textColorHex = "auto",
+                                            highlightHex = null,
+                                            highlightCleared = true,
+                                        )
+                                    }
+                                    runCmd("format.clear")
+                                },
+                                onFixThaiWordCompat = {
+                                    runCmd("para.fixThaiWordCompat")
+                                    scope.launch {
+                                        snackbarHostState.showSnackbar("ปรับจัดแนวกระจายไทยและภาษาไทยสำหรับ MS Word แล้ว (กดเลิกทำได้)")
+                                    }
+                                },
+                                onClose = { activeSheet = ActiveSheet.NONE },
                             )
                             ActiveSheet.ALIGNMENT -> AlignmentPickerSheet(
                                 currentAlign = effAlign,
@@ -2901,6 +3032,10 @@ private fun FormattingBottomBar(
     italic: Boolean,
     underline: Boolean,
     strike: Boolean,
+    textColorHex: String,
+    highlightHex: String?,
+    styleId: String,
+    styleName: String,
     align: String,
     isBulleted: Boolean,
     isNumbered: Boolean,
@@ -2915,6 +3050,7 @@ private fun FormattingBottomBar(
     onZoomIn: () -> Unit,
     onToggleSoftKeyboard: (isCurrentlyImeOpen: Boolean) -> Unit,
     onToggleExternalKeyboard: () -> Unit,
+    onOpenStyleHub: () -> Unit,
     onOpenFontSheet: () -> Unit,
     onOpenSizeSheet: () -> Unit,
     onToggleBold: () -> Unit,
@@ -2922,6 +3058,7 @@ private fun FormattingBottomBar(
     onToggleUnderline: () -> Unit,
     onToggleStrike: () -> Unit,
     onOpenColorSheet: () -> Unit,
+    onOpenHighlightSheet: () -> Unit,
     onOpenAlignSheet: () -> Unit,
     onToggleThaiDistribute: () -> Unit,
     onToggleBullets: () -> Unit,
@@ -2997,6 +3134,35 @@ private fun FormattingBottomBar(
             }
         }
 
+        val isCustomStyle = !styleId.equals("Normal", ignoreCase = true) && styleId.isNotBlank()
+        Surface(
+            shape = RoundedCornerShape(8.dp),
+            color = if (isCustomStyle) KhianKrubColors.BandNavy else MaterialTheme.colorScheme.surfaceVariant,
+            modifier = Modifier
+                .height(36.dp)
+                .clickable(onClick = onOpenStyleHub),
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Style,
+                    contentDescription = "สไตล์ ฟอนต์ สี และไฮไลต์",
+                    tint = if (isCustomStyle) KhianKrubColors.BandGold else MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(16.dp),
+                )
+                Text(
+                    text = thaiStyleLabel(styleId, styleName),
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = if (isCustomStyle) FontWeight.Bold else FontWeight.Medium,
+                    color = if (isCustomStyle) Color.White else MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                )
+            }
+        }
+
         Surface(
             shape = RoundedCornerShape(8.dp),
             color = MaterialTheme.colorScheme.surfaceVariant,
@@ -3036,7 +3202,24 @@ private fun FormattingBottomBar(
         FmtIconBtn(Icons.Default.FormatItalic, "ตัวเอียง", italic, onToggleItalic)
         FmtIconBtn(Icons.Default.FormatUnderlined, "ขีดเส้นใต้", underline, onToggleUnderline)
         FmtIconBtn(Icons.Default.FormatStrikethrough, "ขีดฆ่า", strike, onToggleStrike)
-        FmtIconBtn(Icons.Default.FormatColorText, "สีตัวอักษร", false, onOpenColorSheet)
+        val parsedTextColor = parseHexColorOrNull(textColorHex)
+        ColorIndicatorIconBtn(
+            icon = Icons.Default.FormatColorText,
+            description = "สีตัวอักษร",
+            indicatorColor = parsedTextColor,
+            emptyIndicatorColor = MaterialTheme.colorScheme.onSurface,
+            active = parsedTextColor != null,
+            onClick = onOpenColorSheet,
+        )
+        val parsedHighlightColor = parseHexColorOrNull(highlightHex)
+        ColorIndicatorIconBtn(
+            icon = Icons.Default.BorderColor,
+            description = "สีไฮไลต์ข้อความ",
+            indicatorColor = parsedHighlightColor,
+            emptyIndicatorColor = Color(0xFFFFFF00),
+            active = parsedHighlightColor != null,
+            onClick = onOpenHighlightSheet,
+        )
 
         Surface(
             shape = RoundedCornerShape(8.dp),
@@ -3288,56 +3471,6 @@ private fun FontSizePickerSheet(currentSize: Float, onSelect: (Float) -> Unit) {
                 ) {
                     Text("${sz.toInt()} pt", fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal)
                     if (selected) Text("✓", color = accent, fontWeight = FontWeight.Bold)
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun TextColorPickerSheet(currentHex: String, onSelect: (String) -> Unit) {
-    val colors = listOf(
-        "auto" to ("อัตโนมัติ (ดำ/ขาวตามโหมด)" to Color.Black),
-        "1E3A8A" to ("น้ำเงินเข้ม" to Color(0xFF1E3A8A)),
-        "2563EB" to ("น้ำเงิน" to Color(0xFF2563EB)),
-        "DC2626" to ("แดง" to Color(0xFFDC2626)),
-        "16A34A" to ("เขียว" to Color(0xFF16A34A)),
-        "D97706" to ("ส้ม/ทอง" to Color(0xFFD97706)),
-        "7C3AED" to ("ม่วง" to Color(0xFF7C3AED)),
-        "4B5563" to ("เทาเข้ม" to Color(0xFF4B5563)),
-    )
-    val accent = MaterialTheme.colorScheme.primary
-    Column(
-        modifier = Modifier
-            .padding(horizontal = 16.dp, vertical = 12.dp)
-            .heightIn(max = 300.dp)
-            .verticalScroll(rememberScrollState())
-    ) {
-        Text("สีตัวอักษร", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-        Spacer(Modifier.height(8.dp))
-        for ((code, info) in colors) {
-            val (label, swatch) = info
-            val selected = currentHex.equals(code, ignoreCase = true)
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(8.dp))
-                    .background(if (selected) accent.copy(alpha = 0.14f) else Color.Transparent)
-                    .clickable { onSelect(code) }
-                    .padding(vertical = 9.dp, horizontal = 10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(22.dp)
-                        .clip(CircleShape)
-                        .background(swatch)
-                        .border(1.dp, Color.Gray, CircleShape)
-                )
-                Spacer(Modifier.width(12.dp))
-                Text(label, modifier = Modifier.weight(1f), fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal)
-                if (selected) {
-                    Text("✓", color = accent, fontWeight = FontWeight.Bold)
                 }
             }
         }

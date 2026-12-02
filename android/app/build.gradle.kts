@@ -13,8 +13,8 @@ android {
         applicationId = "app.khiankrub.android"
         minSdk = 30 // Android 11+
         targetSdk = 35
-        versionCode = 19
-        versionName = "0.21.1-android.19"
+        versionCode = 20
+        versionName = "0.21.1-android.20"
     }
 
     signingConfigs {
