@@ -18,6 +18,12 @@ pub fn specs() -> Vec<CommandSpec> {
         CommandSpec::new("para.justify", "Justify", "Home › Paragraph", |s, _| align(s, Align::Justify)).key("Mod+J"),
         CommandSpec::new("para.distribute", "Distributed", "Home › Paragraph", |s, _| align(s, Align::Distribute)).key("Mod+Shift+J"),
         CommandSpec::new("para.thaiDistribute", "Thai Distribution", "Home › Paragraph", |s, _| align(s, Align::ThaiDistribute)),
+        CommandSpec::new(
+            "para.fixThaiWordCompat",
+            "Fix Thai Word Compatibility",
+            "Home › Paragraph",
+            fix_thai_word_compat,
+        ),
         CommandSpec::new("para.align", "Alignment", "Home › Paragraph", |s, v| {
             let a = match p::req_str(v, "value")? {
                 "left" => Align::Left,
@@ -282,6 +288,103 @@ fn align(s: &mut Session, a: Align) -> CmdResult {
         let rtl = p.bidi.unwrap_or(focus_rtl);
         p.align = Some(target.map_or(Align::Left, |a| a.visual(rtl)));
     })
+}
+
+/// Repair cross-tool Thai DOCX formatting issues (such as files exported from Google Docs or
+/// edited with Western `Justify` / missing `w:bidi="th-TH"`): converts justified Thai paragraphs
+/// to `ThaiDistribute`, ensures `w:lang` carries `w:bidi="th-TH"` alongside `en-US`, and strips
+/// spurious `w:rtl="0"` flags on LTR Thai runs. Runs as a single undoable step.
+fn fix_thai_word_compat(s: &mut Session, _: &Value) -> CmdResult {
+    let styles = s.doc.styles.clone();
+    let mut fixed_paras = 0usize;
+    let mut cleaned_runs = 0usize;
+
+    let dchr = &mut s.doc.styles.default_chr;
+    if dchr.lang_bidi.is_none() {
+        dchr.lang_bidi = Some("th-TH".into());
+    }
+    if matches!(dchr.lang.as_deref(), None | Some("en") | Some("th") | Some("th-TH")) {
+        dchr.lang = Some("en-US".into());
+    }
+    if dchr.lang_ea.is_none() {
+        dchr.lang_ea = Some("en-US".into());
+    }
+    for st in &mut s.doc.styles.styles {
+        if st.chr.lang.as_deref() == Some("en") {
+            st.chr.lang = Some("en-US".into());
+        }
+    }
+
+    fn walk_blocks(
+        blocks: &mut wordcraft_doc::Blocks,
+        styles: &wordcraft_doc::styles::StyleSheet,
+        fixed_paras: &mut usize,
+        cleaned_runs: &mut usize,
+        depth: usize,
+    ) {
+        if depth > 16 {
+            return;
+        }
+        for b in blocks.iter_mut() {
+            match std::sync::Arc::make_mut(b) {
+                Block::Para(p) => {
+                    let has_thai = p.text.chars().any(|c| ('\u{0E00}'..='\u{0E7F}').contains(&c));
+                    let rp = styles.resolve_para(&p.props);
+                    let mut changed = false;
+                    if has_thai && rp.align == Align::Justify {
+                        p.props.align = Some(Align::ThaiDistribute);
+                        *fixed_paras += 1;
+                        changed = true;
+                    }
+                    if !rp.bidi && p.mark.rtl == Some(false) {
+                        p.mark.rtl = None;
+                        changed = true;
+                    }
+                    if p.mark.lang.as_deref() == Some("en") {
+                        p.mark.lang = Some("en-US".into());
+                        changed = true;
+                    }
+                    for run in &mut p.runs {
+                        let mut rc = false;
+                        if !rp.bidi && run.props.rtl == Some(false) {
+                            run.props.rtl = None;
+                            rc = true;
+                        }
+                        if run.props.lang.as_deref() == Some("en") {
+                            run.props.lang = Some("en-US".into());
+                            rc = true;
+                        }
+                        if rc {
+                            *cleaned_runs += 1;
+                            changed = true;
+                        }
+                    }
+                    if changed {
+                        p.touch();
+                    }
+                }
+                Block::Table(t) => {
+                    for row in &mut t.rows {
+                        for cell in &mut row.cells {
+                            walk_blocks(&mut cell.blocks, styles, fixed_paras, cleaned_runs, depth + 1);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    walk_blocks(&mut s.doc.body, &styles, &mut fixed_paras, &mut cleaned_runs, 0);
+    for part in s.doc.parts.values_mut() {
+        walk_blocks(&mut part.blocks, &styles, &mut fixed_paras, &mut cleaned_runs, 0);
+    }
+
+    let mut out = sel_result(s)?;
+    if let Some(obj) = out.as_object_mut() {
+        obj.insert("paragraphsFixed".into(), json!(fixed_paras));
+        obj.insert("runsCleaned".into(), json!(cleaned_runs));
+    }
+    Ok(out)
 }
 
 /// Set the alignment as seen on the page in every selected paragraph, in its own direction.

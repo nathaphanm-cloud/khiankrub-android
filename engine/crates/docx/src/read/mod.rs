@@ -764,6 +764,23 @@ impl Reader<'_> {
         self.pc.major_font = self.doc.settings.major_font.clone();
         self.pc.minor_font = self.doc.settings.minor_font.clone();
         self.pc.theme = self.doc.settings.theme_colors.clone();
+        // Keep the original theme part only when it carries per-script or complex-script fonts
+        // beyond our minimal generated `Craft` theme, matching `SETTINGS_ORIG`'s unowned check.
+        let has_extra_theme = !self.pc.major_cs.is_empty()
+            || !self.pc.minor_cs.is_empty()
+            || self.pc.major_scripts.len() > 1
+            || self.pc.minor_scripts.len() > 1
+            || self.pc.major_scripts.iter().any(|(s, _)| s != "Thai")
+            || self.pc.minor_scripts.iter().any(|(s, _)| s != "Thai")
+            || (self.doc.settings.theme_name != "Craft" && (!self.pc.major_scripts.is_empty() || !self.pc.minor_scripts.is_empty()));
+        if has_extra_theme
+            && let Some(raw) = self.pkg.get(path).filter(|b| !b.is_empty() && b.len() <= crate::package::MAX_EMBEDDED_XML)
+        {
+            self.doc.passthrough.insert(crate::package::THEME_ORIG.into(), Arc::new(raw.to_vec()));
+            self.doc
+                .passthrough
+                .insert(crate::package::THEME_ORIG_META.into(), Arc::new(crate::package::theme_fingerprint(&self.doc.settings)));
+        }
     }
 
     /// `w:settings/w:clrSchemeMapping`: which scheme colour text1, background1… stand for. Also

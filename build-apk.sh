@@ -10,13 +10,18 @@ export PATH="$HOME/.cargo/bin:$JAVA_HOME/bin:$ANDROID_HOME/platform-tools:$PATH"
 echo "[1/5] Running Rust unit tests..."
 cargo test --manifest-path "$ROOT_DIR/engine/Cargo.toml" -p khiankrub-ffi
 cargo test --manifest-path "$ROOT_DIR/engine/Cargo.toml" -p wordcraft-fonts fontdb::tests
+cargo test --manifest-path "$ROOT_DIR/engine/Cargo.toml" -p wordcraft-fonts word::tests
+cargo test --manifest-path "$ROOT_DIR/engine/Cargo.toml" -p wordcraft-docx --test thai_compat
 
 echo "[2/5] Building host library and regenerating UniFFI Kotlin bindings..."
 cargo build --manifest-path "$ROOT_DIR/engine/Cargo.toml" --release -p khiankrub-ffi --lib
-cargo run --manifest-path "$ROOT_DIR/engine/Cargo.toml" -p khiankrub-ffi --features cli --bin uniffi-bindgen -- generate \
-  --library "$ROOT_DIR/engine/target/release/libkhiankrub_ffi.so" \
-  --language kotlin \
-  --out-dir "$ROOT_DIR/android/app/src/main/kotlin"
+(
+  cd "$ROOT_DIR/engine"
+  cargo run --manifest-path "$ROOT_DIR/engine/Cargo.toml" -p khiankrub-ffi --features cli --bin uniffi-bindgen -- generate \
+    --library "$ROOT_DIR/engine/target/release/libkhiankrub_ffi.so" \
+    --language kotlin \
+    --out-dir "$ROOT_DIR/android/app/src/main/kotlin"
+)
 
 echo "[3/5] Cross-compiling native Android libraries (API 30 / Android 11+)..."
 (
@@ -44,7 +49,7 @@ stage_apk() {
   mv -f "${2}.tmp" "$2"
 }
 stage_apk "$ROOT_DIR/android/app/build/outputs/apk/release/app-arm64-v8a-release.apk" \
-  "$ROOT_DIR/dist/KhianKrub-0.21.1-v16-arm64-v8a.apk"
+  "$ROOT_DIR/dist/KhianKrub-0.21.1-v17-arm64-v8a.apk"
 stage_apk "$ROOT_DIR/android/app/build/outputs/apk/release/app-universal-release.apk" \
   "$ROOT_DIR/dist/KhianKrub-0.21.1-android11-universal.apk"
 stage_apk "$ROOT_DIR/android/app/build/outputs/apk/release/app-arm64-v8a-release.apk" \

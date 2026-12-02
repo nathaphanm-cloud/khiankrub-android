@@ -291,12 +291,23 @@ pub fn merge(original: &[u8], generated: &[u8]) -> Option<Vec<u8>> {
                 None => text.to_string(),
             };
             out.push((k.name.clone(), merged));
+        } else if k.name == "w:themeFontLang" {
+            let gen_tfl = mark("w:themeFontLang", &mut used).and_then(|gi| g_text(g_kids.get(gi)?));
+            let merged = if !text.contains("w:bidi=")
+                && text.ends_with("/>")
+                && gen_tfl.as_deref().is_some_and(|g| g.contains("w:bidi=\"th-TH\""))
+            {
+                format!("{} w:bidi=\"th-TH\"/>", &text[..text.len() - 2])
+            } else {
+                text.to_string()
+            };
+            out.push((k.name.clone(), merged));
         } else if !text.contains("r:id=") {
             out.push((k.name.clone(), text.to_string()));
         }
     }
     for (gi, g) in g_kids.iter().enumerate() {
-        let owned = OWNED.contains(&g.name.as_str()) || g.name == "w:compat";
+        let owned = OWNED.contains(&g.name.as_str()) || matches!(g.name.as_str(), "w:compat" | "w:themeFontLang");
         if used.get(gi).copied().unwrap_or(true) || !owned {
             continue;
         }

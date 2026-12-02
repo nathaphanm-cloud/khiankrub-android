@@ -880,7 +880,7 @@ impl Session {
         self.editing_lang = tag;
         let untouched = self.path.is_none() && !self.dirty && self.history.is_empty() && self.redo.is_empty();
         if untouched && self.doc.plain_text(StoryRef::Body).trim().is_empty() && self.doc.paragraph_count() <= 1 {
-            self.doc.styles.default_chr.lang = Some(self.editing_lang.clone().unwrap_or_else(|| "en-US".into()));
+            apply_editing_lang(&mut self.doc.styles.default_chr, self.editing_lang.as_deref().unwrap_or("en-US"));
             self.rev = self.rev.wrapping_add(1);
             self.relayout();
         }
@@ -1428,6 +1428,22 @@ impl Session {
         }
         let (a, b) = self.sel.ordered();
         self.doc.copy_range(&a, &b).plain_text()
+    }
+}
+
+/// Apply an editing language tag to `chr`: complex-script languages (Thai, Arabic, Hebrew…)
+/// populate `w:lang/@w:bidi` while keeping Latin `w:lang/@w:val` in `en-US` so Microsoft Word
+/// activates the right dictionary word-breaker and spell-checker for both scripts.
+pub(crate) fn apply_editing_lang(chr: &mut wordcraft_doc::props::CharProps, tag: &str) {
+    let primary = tag.split(['-', '_']).next().unwrap_or_default().to_ascii_lowercase();
+    let is_cs = matches!(primary.as_str(), "th" | "ar" | "fa" | "he" | "yi" | "ur" | "ps" | "sd" | "lo" | "km" | "my" | "hi" | "bn" | "ta" | "te" | "kn" | "ml" | "si");
+    if is_cs {
+        chr.lang_bidi = Some(tag.to_string());
+        if chr.lang.is_none() || chr.lang.as_deref() == Some("en") {
+            chr.lang = Some("en-US".into());
+        }
+    } else {
+        chr.lang = Some(tag.to_string());
     }
 }
 

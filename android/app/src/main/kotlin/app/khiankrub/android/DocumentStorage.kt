@@ -45,6 +45,22 @@ object DocumentStorage {
     private const val KEY_RECENTS = "recent_docs"
     private const val RECOVERY_FILE = "autosave_recovery.docx"
     private const val RECOVERY_NAME_KEY = "recovery_name"
+    private const val KEY_SHOW_RULER = "view_show_ruler"
+    private const val KEY_RULER_USE_CM = "view_ruler_use_cm"
+
+    fun getShowRuler(context: Context): Boolean =
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean(KEY_SHOW_RULER, false)
+
+    fun setShowRuler(context: Context, show: Boolean) {
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean(KEY_SHOW_RULER, show).apply()
+    }
+
+    fun getRulerUseCm(context: Context): Boolean =
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean(KEY_RULER_USE_CM, true)
+
+    fun setRulerUseCm(context: Context, useCm: Boolean) {
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean(KEY_RULER_USE_CM, useCm).apply()
+    }
 
     fun resolveDisplayName(context: Context, uri: Uri): String {
         if (uri.scheme == "content") {

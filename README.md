@@ -1,26 +1,28 @@
 # เขียนครับ สำหรับ Android (KhianKrub for Android)
 
-แอปพลิเคชันแก้ไขและอ่านเอกสาร `.docx` / `.odt` / `.doc` / `.rtf` / `.txt` / `.md` สำหรับ **Android 11 ขึ้นไป** (`minSdk = 30`, `targetSdk = 35`, เวอร์ชันปัจจุบัน `0.21.1-android.16`) พัฒนาต่อยอดจากซอร์สโค้ดและเอนจินเอกสารภาษาไทยของ **คุณชานนท์ สาระสุข (@chanonss)** ในโครงการต้นทาง [chanonss/kruboffice-desktop](https://github.com/chanonss/kruboffice-desktop) (`sources/khiankrub` v0.21.1) ด้วยสถาปัตยกรรม **Native Kotlin + Jetpack Compose + Rust Engine ผ่าน UniFFI**
+แอปพลิเคชันแก้ไขและอ่านเอกสาร `.docx` / `.odt` / `.doc` / `.rtf` / `.txt` / `.md` สำหรับ **Android 11 ขึ้นไป** (`minSdk = 30`, `targetSdk = 35`, เวอร์ชันปัจจุบัน `0.21.1-android.17`) พัฒนาต่อยอดจากซอร์สโค้ดและเอนจินเอกสารภาษาไทยของ **คุณชานนท์ สาระสุข (@chanonss)** ในโครงการต้นทาง [chanonss/kruboffice-desktop](https://github.com/chanonss/kruboffice-desktop) (`sources/khiankrub` v0.21.1) ด้วยสถาปัตยกรรม **Native Kotlin + Jetpack Compose + Rust Engine ผ่าน UniFFI**
 
 ---
 
 ## ดาวน์โหลดไฟล์ติดตั้ง APK (คลิกโหลดจากหน้าแรกได้เลย)
 
-เผยแพร่ชุดล่าสุดที่ **[Release v0.21.1-android.16](https://github.com/nathaphanm-cloud/khiankrub-android/releases/tag/v0.21.1-android.16)**:
+เผยแพร่ชุดล่าสุดที่ **[Release v0.21.1-android.17](https://github.com/nathaphanm-cloud/khiankrub-android/releases/tag/v0.21.1-android.17)** · อ่านประวัติการเปลี่ยนแปลงทั้งหมดใน **[CHANGELOG.md](CHANGELOG.md)**:
 
 | ไฟล์ APK | เหมาะสำหรับเครื่อง | ขนาด | ดาวน์โหลด |
 | :--- | :--- | ---: | :--- |
-| **`KhianKrub-0.21.1-v16-arm64-v8a.apk`** | **มือถือ / แท็บเล็ต Android 11+ ทั่วไป (แนะนำ)** เช่น Xiaomi, Samsung, Redmi Pad | ~78.8 MB | **[ดาวน์โหลด APK (arm64-v8a)](https://github.com/nathaphanm-cloud/khiankrub-android/releases/download/v0.21.1-android.16/KhianKrub-0.21.1-v16-arm64-v8a.apk)** |
-| **`KhianKrub-0.21.1-android11-universal.apk`** | รวมทุกสถาปัตยกรรม (`arm64-v8a`, `armeabi-v7a`, `x86_64`) | ~142.9 MB | **[ดาวน์โหลด APK (Universal)](https://github.com/nathaphanm-cloud/khiankrub-android/releases/download/v0.21.1-android.16/KhianKrub-0.21.1-android11-universal.apk)** |
-| **`KhianKrub-0.21.1-android11-armeabi-v7a.apk`** | เครื่อง ARM 32-bit | ~70.8 MB | **[ดาวน์โหลด APK (armeabi-v7a)](https://github.com/nathaphanm-cloud/khiankrub-android/releases/download/v0.21.1-android.16/KhianKrub-0.21.1-android11-armeabi-v7a.apk)** |
-| **`KhianKrub-0.21.1-android11-x86_64.apk`** | Emulator / แท็บเล็ต x86_64 | ~82.9 MB | **[ดาวน์โหลด APK (x86_64)](https://github.com/nathaphanm-cloud/khiankrub-android/releases/download/v0.21.1-android.16/KhianKrub-0.21.1-android11-x86_64.apk)** |
-| **`SHA256SUMS.txt`** | ไฟล์ตรวจสอบความถูกต้อง (SHA-256) | 528 B | **[ดาวน์โหลด SHA256SUMS.txt](https://github.com/nathaphanm-cloud/khiankrub-android/releases/download/v0.21.1-android.16/SHA256SUMS.txt)** |
+| **`KhianKrub-0.21.1-v17-arm64-v8a.apk`** | **มือถือ / แท็บเล็ต Android 11+ ทั่วไป (แนะนำ)** เช่น Xiaomi, Samsung, Redmi Pad | ~79.0 MB | **[ดาวน์โหลด APK (arm64-v8a)](https://github.com/nathaphanm-cloud/khiankrub-android/releases/download/v0.21.1-android.17/KhianKrub-0.21.1-v17-arm64-v8a.apk)** |
+| **`KhianKrub-0.21.1-android11-universal.apk`** | รวมทุกสถาปัตยกรรม (`arm64-v8a`, `armeabi-v7a`, `x86_64`) | ~143.2 MB | **[ดาวน์โหลด APK (Universal)](https://github.com/nathaphanm-cloud/khiankrub-android/releases/download/v0.21.1-android.17/KhianKrub-0.21.1-android11-universal.apk)** |
+| **`KhianKrub-0.21.1-android11-armeabi-v7a.apk`** | เครื่อง ARM 32-bit | ~71.0 MB | **[ดาวน์โหลด APK (armeabi-v7a)](https://github.com/nathaphanm-cloud/khiankrub-android/releases/download/v0.21.1-android.17/KhianKrub-0.21.1-android11-armeabi-v7a.apk)** |
+| **`KhianKrub-0.21.1-android11-x86_64.apk`** | Emulator / แท็บเล็ต x86_64 | ~83.2 MB | **[ดาวน์โหลด APK (x86_64)](https://github.com/nathaphanm-cloud/khiankrub-android/releases/download/v0.21.1-android.17/KhianKrub-0.21.1-android11-x86_64.apk)** |
+| **`SHA256SUMS.txt`** | ไฟล์ตรวจสอบความถูกต้อง (SHA-256) | 528 B | **[ดาวน์โหลด SHA256SUMS.txt](https://github.com/nathaphanm-cloud/khiankrub-android/releases/download/v0.21.1-android.17/SHA256SUMS.txt)** |
 
 > **หมายเหตุการลงนาม APK:** `release` build ในชุดนี้ลงนามด้วย debug keystore มาตรฐานของ Android SDK เพื่อให้ติดตั้งทดสอบบนเครื่องจริงได้ทันที หากต้องการเผยแพร่ขึ้น Google Play Store หรืออัปเดตระยะยาว กรุณาตั้งค่า `signingConfigs` ด้วย release keystore ของคุณเองใน `android/app/build.gradle.kts`
 > **ทำไมไฟล์ `.apk` ถึงอยู่นอกรายการโฟลเดอร์:** GitHub จำกัดขนาดไฟล์ใน Git ปกติไม่เกิน 100 MB (ไฟล์ Universal มีขนาด ~143 MB) จึงเก็บไฟล์ `.apk` ไว้ใน **GitHub Releases** และวางลิงก์ดาวน์โหลดตรงไว้บนหน้าแรกนี้แทนครับ
 
 ## ความสามารถเด่น
 - **เรนเดอร์เอกสารแม่นยำและลื่นไหล:** ใช้เอนจินจัดหน้าภาษาไทย + Vello CPU renderer แบบ layout-diff strip patch และ triple-buffered swapchain
+- **เข้ากันได้ข้ามเครื่องมือ (MS Word 2021 / Google Docs / เขียนครับ):** รองรับ `TH Sarabun PSK` / `TH Sarabun New` แบบ metric-compatible โดยไม่แก้ชื่อฟอนต์ต้นฉบับ, คงแท็กภาษา OOXML (`en-US` + `bidi="th-TH"` + `themeFontLang`) ไม่ให้ MS Word ขีดเส้นแดงตรวจคำผิดพลาด และมีคำสั่ง **`ปรับรูปแบบไทยสำหรับ Word (กระจายไทย)`** ในเมนูเพิ่มเติม
+- **View ไม้บรรทัดและแท็บ (เปิด/ปิดได้):** กดเปิด–ปิดจากแถบด้านล่างหรือเมนูจุดสามจุด, ลากปรับระยะเยื้องบรรทัดแรก/ซ้าย/ขวาบนไม้บรรทัดพร้อมเส้นไกด์แนวตั้ง, วาง/ลาก/ลบ Tab Stop 5 ชนิด (ซ้าย/กลาง/ขวา/ทศนิยม/เส้นกั้น), ปุ่ม `Tab` ด่วน และหน้าต่างตั้งค่าตำแหน่งแท็บ/เส้นนำ (Leader) ละเอียด (`ซม.` / `นิ้ว`)
 - **พิมพ์ไทยและคีย์บอร์ดสมบูรณ์:** ซิงก์ `BaseInputConnection` กับ Gboard / คีย์บอร์ดไทย และรองรับโหมด **คีย์บอร์ดภายนอก (`Ctrl+C/X/V/A/Z/Y/S/F`)** + **โหมดอ่านอย่างเดียว**
 - **รองรับทั้งทัชสกรีนและเมาส์บนแท็บเล็ต:** ลากจุดคลุมดำข้ามหน้าด้วยนิ้ว, ซูมสองนิ้วแบบรักษาสัดส่วน, **คลิกซ้ายลากคลุมดำด้วยเมาส์** (ข้ามบรรทัด/ข้ามหน้า, ดับเบิลคลิกเลือกคำ, `Shift+คลิก`) และ **คลิกขวาเปิดเมนู ตัด/คัดลอก/วาง**
 - **จัดการรูปภาพในเอกสาร:** แตะเลือกรูป, ลากมุม/ขอบเพื่อย่อ-ขยายพร้อมพรีวิวขนาด, ลากย้ายรูปอิสระ, หมุน 90° และปรับการจัดวางข้อความ (Inline / Square / Tight / Top & Bottom / Behind / In Front of Text)
@@ -45,6 +47,7 @@
 - `android/` — โปรเจกต์ Android (Kotlin + Jetpack Compose + JNI libraries ใน `app/src/main/jniLibs/`)
 - `licenses/` — เอกสารสัญญาอนุญาตทั้งหมดของแอปและฟอนต์ (`LICENSE`, `NOTICE`, `licenses/fonts/*`)
 - `dist/` — ไฟล์ APK ที่ build พร้อมใช้งานและ `SHA256SUMS.txt`
+- `CHANGELOG.md` — บันทึกประวัติการเปลี่ยนแปลงของแต่ละเวอร์ชัน ([อ่าน Changelog](CHANGELOG.md))
 - `build-apk.sh` — สคริปต์สำหรับคอมไพล์และทดสอบใหม่ทั้งโปรเจกต์
 
 ## สัญญาอนุญาต (Licensing)

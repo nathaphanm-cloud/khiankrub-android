@@ -120,6 +120,7 @@ fn every_char_prop_round_trips() {
             reflection: Some(wordcraft_doc::wordart::Reflection::default()),
         })),
         lang: Some("fr-FR".into()),
+        lang_ea: Some("zh-CN".into()),
         no_proof: Some(true),
         rtl: Some(false),
         cs: Some(true),

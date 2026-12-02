@@ -427,11 +427,18 @@ fn write_parts_with(doc: &Document, flavor: Flavor, fonts: Option<&[EmbedFont]>)
         settings_rels,
     );
     rels.add(rt::THEME, "theme/theme1.xml", false);
+    let theme_bytes = match (
+        doc.passthrough.get(crate::package::THEME_ORIG),
+        doc.passthrough.get(crate::package::THEME_ORIG_META),
+    ) {
+        (Some(orig), Some(meta)) if meta.as_slice() == crate::package::theme_fingerprint(&doc.settings).as_slice() => orig.to_vec(),
+        _ => theme_xml(doc),
+    };
     push_part(
         &mut entries,
         &mut overrides,
         "word/theme/theme1.xml",
-        theme_xml(doc),
+        theme_bytes,
         "application/vnd.openxmlformats-officedocument.theme+xml",
         PartRels::default(),
     );
@@ -733,6 +740,61 @@ fn file_style_name(name: &str) -> String {
     name.to_string()
 }
 
+/// Does `name` identify a Thai font family (used to decide Thai OOXML language/theme defaults)?
+fn is_thai_font_name(name: &str) -> bool {
+    let f = name.trim().to_ascii_lowercase();
+    f.starts_with("th ")
+        || f.contains("sarabun")
+        || f.contains("angsana")
+        || f.contains("cordia")
+        || f.contains("browallia")
+        || f.contains("leelawadee")
+        || f.contains("thai")
+}
+
+fn blocks_have_thai(blocks: &Blocks, depth: usize) -> bool {
+    if depth > 16 {
+        return false;
+    }
+    for b in blocks {
+        match &**b {
+            wordcraft_doc::Block::Para(p) => {
+                if p.text.chars().any(|c| ('\u{0E00}'..='\u{0E7F}').contains(&c)) {
+                    return true;
+                }
+            }
+            wordcraft_doc::Block::Table(t) => {
+                for row in &t.rows {
+                    for cell in &row.cells {
+                        if blocks_have_thai(&cell.blocks, depth + 1) {
+                            return true;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    false
+}
+
+/// Does `doc` contain Thai text or Thai default/theme fonts? Used to ensure saved `.docx` files
+/// carry proper Thai complex-script metadata (`w:lang/@w:bidi="th-TH"` and `w:themeFontLang`) so
+/// Microsoft Word activates Thai dictionary word-breaking and proofing cleanly.
+fn doc_uses_thai(doc: &Document) -> bool {
+    if doc.styles.default_chr.lang_bidi.as_deref().is_some_and(|l| l.to_ascii_lowercase().starts_with("th"))
+        || doc.styles.default_chr.font.as_deref().is_some_and(is_thai_font_name)
+        || doc.styles.default_chr.font_cs.as_deref().is_some_and(is_thai_font_name)
+        || is_thai_font_name(&doc.settings.minor_font)
+        || is_thai_font_name(&doc.settings.major_font)
+    {
+        return true;
+    }
+    if blocks_have_thai(&doc.body, 0) {
+        return true;
+    }
+    doc.parts.values().any(|p| blocks_have_thai(&p.blocks, 0))
+}
+
 fn styles_xml(doc: &Document) -> Vec<u8> {
     let s = &doc.styles;
     let mut w = W::new();
@@ -742,15 +804,24 @@ fn styles_xml(doc: &Document) -> Vec<u8> {
     w.open("w:docDefaults", &[]);
     w.open("w:rPrDefault", &[]);
     w.open("w:rPr", &[]);
-    if s.default_chr.size.is_none() {
+    let mut chr = s.default_chr.clone();
+    if chr.size.is_none() {
         // The reader reads an omitted `w:sz` as 10 pt, but the resolver falls back to
         // DEFAULT_FONT_SIZE, so writing nothing would change the size on reopening.
-        let mut chr = s.default_chr.clone();
         chr.size = Some(wordcraft_doc::props::DEFAULT_FONT_SIZE);
-        props::rpr_inner(&mut w, &chr);
-    } else {
-        props::rpr_inner(&mut w, &s.default_chr);
     }
+    if doc_uses_thai(doc) && chr.lang_bidi.is_none() {
+        // Ensure Word activates Thai complex-script proofing & dictionary line-breaking,
+        // including when healing files exported by Google Docs (`<w:lang w:val="en"/>`).
+        chr.lang_bidi = Some("th-TH".into());
+        if matches!(chr.lang.as_deref(), None | Some("en") | Some("th") | Some("th-TH")) {
+            chr.lang = Some("en-US".into());
+        }
+        if chr.lang_ea.is_none() {
+            chr.lang_ea = Some("en-US".into());
+        }
+    }
+    props::rpr_inner(&mut w, &chr);
     w.close("w:rPr");
     w.close("w:rPrDefault");
     if s.default_para_present || s.default_para != wordcraft_doc::props::ParaProps::default() {
@@ -1132,6 +1203,9 @@ fn settings_xml(doc: &Document, footnotes: bool, endnotes: bool, template_rel: O
     if let Some(m) = &s.math {
         math::math_pr(&mut w, m);
     }
+    if doc_uses_thai(doc) {
+        w.empty("w:themeFontLang", &[("w:val", "en-US"), ("w:bidi", "th-TH")]);
+    }
     w.close("w:settings");
     w.into_bytes()
 }
@@ -1222,11 +1296,16 @@ fn theme_xml(doc: &Document) -> Vec<u8> {
     }
     w.close("a:clrScheme");
     w.open("a:fontScheme", &[("name", name)]);
-    for (tag, face) in [("a:majorFont", &s.major_font), ("a:minorFont", &s.minor_font)] {
+    for (tag, face, fallback_thai) in [
+        ("a:majorFont", &s.major_font, "Angsana New"),
+        ("a:minorFont", &s.minor_font, "Cordia New"),
+    ] {
         w.open(tag, &[]);
         w.empty("a:latin", &[("typeface", face)]);
         w.empty("a:ea", &[("typeface", "")]);
         w.empty("a:cs", &[("typeface", "")]);
+        let thai_face = if is_thai_font_name(face) { face.as_str() } else { fallback_thai };
+        w.empty("a:font", &[("script", "Thai"), ("typeface", thai_face)]);
         w.close(tag);
     }
     w.close("a:fontScheme");

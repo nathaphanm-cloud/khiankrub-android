@@ -861,6 +861,17 @@ impl StyleSheet {
             }
         };
         thai(&mut self.default_chr);
+        // Word classifies Thai as a complex script (`w:lang/@w:bidi="th-TH"`), while keeping Latin
+        // proofing in `en-US` so mixed Thai/English documents break and proof cleanly in Word.
+        if self.default_chr.lang_bidi.is_none() {
+            self.default_chr.lang_bidi = Some("th-TH".into());
+        }
+        if matches!(self.default_chr.lang.as_deref(), None | Some("en") | Some("th") | Some("th-TH")) {
+            self.default_chr.lang = Some("en-US".into());
+        }
+        if self.default_chr.lang_ea.is_none() {
+            self.default_chr.lang_ea = Some("en-US".into());
+        }
         for st in &mut self.styles {
             thai(&mut st.chr);
         }

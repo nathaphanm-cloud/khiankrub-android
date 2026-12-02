@@ -68,6 +68,20 @@ pub const CUSTOM_XML_ROOTS: &str = "wordcraft:customXml.roots";
 /// The original `word/settings.xml` when it holds settings the model doesn't (merged into on
 /// save by `write::settings_merge`). Not a package part: WordCraft's own bookkeeping.
 pub const SETTINGS_ORIG: &str = "wordcraft:settings.orig";
+/// The original `word/theme/theme1.xml` kept verbatim when the user did not change theme colours
+/// or fonts, so Office's per-script fonts (`<a:font script="Thai" …/>` etc.) survive round-trip.
+pub const THEME_ORIG: &str = "wordcraft:theme.orig";
+/// Fingerprint of the theme fields modelled in `Settings` at the time `THEME_ORIG` was read.
+pub const THEME_ORIG_META: &str = "wordcraft:theme.orig.meta";
+
+pub(crate) fn theme_fingerprint(s: &wordcraft_doc::Settings) -> Vec<u8> {
+    let mut out = format!("{}\t{}\t{}", s.theme_name, s.major_font, s.minor_font);
+    for c in &s.theme_colors {
+        out.push('\t');
+        out.push_str(&c.hex());
+    }
+    out.into_bytes()
+}
 /// Extended properties (`docProps/app.xml`) the model doesn't hold but a save keeps
 /// ([`APP_KEPT_PROPS`]): `name\tvalue` lines. Not a package part: WordCraft's own bookkeeping.
 pub const APP_KEPT: &str = "wordcraft:app.kept";

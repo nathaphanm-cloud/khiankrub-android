@@ -238,9 +238,11 @@ impl PropCtx {
                     // Latin letters. A Normal style with only `w:eastAsia`/`w:cs` keeps the
                     // `docDefaults` font, and so does a hinted run, as in Word.
                     c.font = themed("w:asciiTheme").or_else(|| named("w:ascii")).or_else(|| themed("w:hAnsiTheme")).or_else(|| named("w:hAnsi"));
-                    // The complex-script font (Persian, Arabic, Hebrew text). A `w:cstheme` font is
-                    // left to inherit: the theme's per-script fonts aren't read.
-                    c.font_cs = k.attr("w:cs").filter(|f| !f.is_empty() && f.len() < 256).map(str::to_string);
+                    // The complex-script font (Thai, Persian, Arabic, Hebrew text). When settings
+                    // name a bidi theme language (`w:themeFontLang/@w:bidi`), `w:cstheme` resolves
+                    // through the theme's script table (e.g. `Thai` → `Cordia New`/`Angsana New`).
+                    let themed_cs = if self.bidi_script.is_some() { themed("w:cstheme") } else { None };
+                    c.font_cs = themed_cs.or_else(|| k.attr("w:cs").filter(|f| !f.is_empty() && f.len() < 256).map(str::to_string));
                     // The East Asian font (Chinese, Japanese, Korean text). A `w:eastAsiaTheme` font
                     // is left to inherit, like `w:cstheme`.
                     c.font_ea = k.attr("w:eastAsia").filter(|f| !f.is_empty() && f.len() < 256).map(str::to_string);
@@ -296,6 +298,7 @@ impl PropCtx {
                 }
                 "w:lang" => {
                     c.lang = k.attr("w:val").filter(|v| !v.is_empty() && v.len() < 64).map(str::to_string);
+                    c.lang_ea = k.attr("w:eastAsia").filter(|v| !v.is_empty() && v.len() < 64).map(str::to_string);
                     c.lang_bidi = k.attr("w:bidi").filter(|v| !v.is_empty() && v.len() < 64).map(str::to_string);
                 }
                 n if n.starts_with("w14:") => {

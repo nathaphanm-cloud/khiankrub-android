@@ -2295,6 +2295,8 @@ data class EditorState (
     , 
     var `pages`: List<PageSizeInfo>
     , 
+    var `ruler`: RulerState
+    , 
     var `statusMessage`: kotlin.String
     
 ){
@@ -2338,6 +2340,7 @@ public object FfiConverterTypeEditorState: FfiConverterRustBuffer<EditorState> {
             FfiConverterSequenceTypePageRectInfo.read(buf),
             FfiConverterOptionalTypeSelectedObjectInfo.read(buf),
             FfiConverterSequenceTypePageSizeInfo.read(buf),
+            FfiConverterTypeRulerState.read(buf),
             FfiConverterString.read(buf),
         )
     }
@@ -2369,6 +2372,7 @@ public object FfiConverterTypeEditorState: FfiConverterRustBuffer<EditorState> {
             FfiConverterSequenceTypePageRectInfo.allocationSize(value.`selectionRects`) +
             FfiConverterOptionalTypeSelectedObjectInfo.allocationSize(value.`selectedObject`) +
             FfiConverterSequenceTypePageSizeInfo.allocationSize(value.`pages`) +
+            FfiConverterTypeRulerState.allocationSize(value.`ruler`) +
             FfiConverterString.allocationSize(value.`statusMessage`)
     )
 
@@ -2399,6 +2403,7 @@ public object FfiConverterTypeEditorState: FfiConverterRustBuffer<EditorState> {
             FfiConverterSequenceTypePageRectInfo.write(value.`selectionRects`, buf)
             FfiConverterOptionalTypeSelectedObjectInfo.write(value.`selectedObject`, buf)
             FfiConverterSequenceTypePageSizeInfo.write(value.`pages`, buf)
+            FfiConverterTypeRulerState.write(value.`ruler`, buf)
             FfiConverterString.write(value.`statusMessage`, buf)
     }
 }
@@ -2530,6 +2535,10 @@ data class PageSizeInfo (
     var `widthPt`: kotlin.Float
     , 
     var `heightPt`: kotlin.Float
+    , 
+    var `bodyXPt`: kotlin.Float
+    , 
+    var `bodyWPt`: kotlin.Float
     
 ){
     
@@ -2548,17 +2557,23 @@ public object FfiConverterTypePageSizeInfo: FfiConverterRustBuffer<PageSizeInfo>
         return PageSizeInfo(
             FfiConverterFloat.read(buf),
             FfiConverterFloat.read(buf),
+            FfiConverterFloat.read(buf),
+            FfiConverterFloat.read(buf),
         )
     }
 
     override fun allocationSize(value: PageSizeInfo) = (
             FfiConverterFloat.allocationSize(value.`widthPt`) +
-            FfiConverterFloat.allocationSize(value.`heightPt`)
+            FfiConverterFloat.allocationSize(value.`heightPt`) +
+            FfiConverterFloat.allocationSize(value.`bodyXPt`) +
+            FfiConverterFloat.allocationSize(value.`bodyWPt`)
     )
 
     override fun write(value: PageSizeInfo, buf: ByteBuffer) {
             FfiConverterFloat.write(value.`widthPt`, buf)
             FfiConverterFloat.write(value.`heightPt`, buf)
+            FfiConverterFloat.write(value.`bodyXPt`, buf)
+            FfiConverterFloat.write(value.`bodyWPt`, buf)
     }
 }
 
@@ -2732,6 +2747,100 @@ public object FfiConverterTypeRenderedPage: FfiConverterRustBuffer<RenderedPage>
 
 
 
+data class RulerState (
+    var `pageIndex`: kotlin.UInt
+    , 
+    var `pageWidthPt`: kotlin.Float
+    , 
+    var `marginLeftPt`: kotlin.Float
+    , 
+    var `marginRightPt`: kotlin.Float
+    , 
+    /**
+     * Active text column's left edge in page points (equals `margin_left_pt`, or active table cell's text left edge).
+     */
+    var `colXPt`: kotlin.Float
+    , 
+    /**
+     * Active text column's width in page points (equals body width, or active table cell's text width).
+     */
+    var `colWidthPt`: kotlin.Float
+    , 
+    var `indentLeftPt`: kotlin.Float
+    , 
+    var `indentRightPt`: kotlin.Float
+    , 
+    var `indentFirstPt`: kotlin.Float
+    , 
+    var `paraBidi`: kotlin.Boolean
+    , 
+    var `defaultTabPt`: kotlin.Float
+    , 
+    var `tabs`: List<TabStopInfo>
+    
+){
+    
+
+    
+
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeRulerState: FfiConverterRustBuffer<RulerState> {
+    override fun read(buf: ByteBuffer): RulerState {
+        return RulerState(
+            FfiConverterUInt.read(buf),
+            FfiConverterFloat.read(buf),
+            FfiConverterFloat.read(buf),
+            FfiConverterFloat.read(buf),
+            FfiConverterFloat.read(buf),
+            FfiConverterFloat.read(buf),
+            FfiConverterFloat.read(buf),
+            FfiConverterFloat.read(buf),
+            FfiConverterFloat.read(buf),
+            FfiConverterBoolean.read(buf),
+            FfiConverterFloat.read(buf),
+            FfiConverterSequenceTypeTabStopInfo.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: RulerState) = (
+            FfiConverterUInt.allocationSize(value.`pageIndex`) +
+            FfiConverterFloat.allocationSize(value.`pageWidthPt`) +
+            FfiConverterFloat.allocationSize(value.`marginLeftPt`) +
+            FfiConverterFloat.allocationSize(value.`marginRightPt`) +
+            FfiConverterFloat.allocationSize(value.`colXPt`) +
+            FfiConverterFloat.allocationSize(value.`colWidthPt`) +
+            FfiConverterFloat.allocationSize(value.`indentLeftPt`) +
+            FfiConverterFloat.allocationSize(value.`indentRightPt`) +
+            FfiConverterFloat.allocationSize(value.`indentFirstPt`) +
+            FfiConverterBoolean.allocationSize(value.`paraBidi`) +
+            FfiConverterFloat.allocationSize(value.`defaultTabPt`) +
+            FfiConverterSequenceTypeTabStopInfo.allocationSize(value.`tabs`)
+    )
+
+    override fun write(value: RulerState, buf: ByteBuffer) {
+            FfiConverterUInt.write(value.`pageIndex`, buf)
+            FfiConverterFloat.write(value.`pageWidthPt`, buf)
+            FfiConverterFloat.write(value.`marginLeftPt`, buf)
+            FfiConverterFloat.write(value.`marginRightPt`, buf)
+            FfiConverterFloat.write(value.`colXPt`, buf)
+            FfiConverterFloat.write(value.`colWidthPt`, buf)
+            FfiConverterFloat.write(value.`indentLeftPt`, buf)
+            FfiConverterFloat.write(value.`indentRightPt`, buf)
+            FfiConverterFloat.write(value.`indentFirstPt`, buf)
+            FfiConverterBoolean.write(value.`paraBidi`, buf)
+            FfiConverterFloat.write(value.`defaultTabPt`, buf)
+            FfiConverterSequenceTypeTabStopInfo.write(value.`tabs`, buf)
+    }
+}
+
+
+
 data class SearchResult (
     var `count`: kotlin.UInt
     , 
@@ -2843,6 +2952,55 @@ public object FfiConverterTypeSelectedObjectInfo: FfiConverterRustBuffer<Selecte
             FfiConverterBoolean.write(value.`isFloating`, buf)
             FfiConverterBoolean.write(value.`canResize`, buf)
             FfiConverterString.write(value.`wrap`, buf)
+    }
+}
+
+
+
+data class TabStopInfo (
+    var `posPt`: kotlin.Float
+    , 
+    /**
+     * `"left"` | `"center"` | `"right"` | `"decimal"` | `"bar"`
+     */
+    var `align`: kotlin.String
+    , 
+    /**
+     * `"none"` | `"dot"` | `"hyphen"` | `"underscore"` | `"middleDot"`
+     */
+    var `leader`: kotlin.String
+    
+){
+    
+
+    
+
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeTabStopInfo: FfiConverterRustBuffer<TabStopInfo> {
+    override fun read(buf: ByteBuffer): TabStopInfo {
+        return TabStopInfo(
+            FfiConverterFloat.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: TabStopInfo) = (
+            FfiConverterFloat.allocationSize(value.`posPt`) +
+            FfiConverterString.allocationSize(value.`align`) +
+            FfiConverterString.allocationSize(value.`leader`)
+    )
+
+    override fun write(value: TabStopInfo, buf: ByteBuffer) {
+            FfiConverterFloat.write(value.`posPt`, buf)
+            FfiConverterString.write(value.`align`, buf)
+            FfiConverterString.write(value.`leader`, buf)
     }
 }
 
@@ -3170,6 +3328,34 @@ public object FfiConverterSequenceTypePageSizeInfo: FfiConverterRustBuffer<List<
         buf.putInt(value.size)
         value.iterator().forEach {
             FfiConverterTypePageSizeInfo.write(it, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterSequenceTypeTabStopInfo: FfiConverterRustBuffer<List<TabStopInfo>> {
+    override fun read(buf: ByteBuffer): List<TabStopInfo> {
+        val len = buf.getInt()
+        return List<TabStopInfo>(len) {
+            FfiConverterTypeTabStopInfo.read(buf)
+        }
+    }
+
+    override fun allocationSize(value: List<TabStopInfo>): ULong {
+        val sizeForLength = 4UL
+        val sizeForItems = value.map { FfiConverterTypeTabStopInfo.allocationSize(it) }.sum()
+        return sizeForLength + sizeForItems
+    }
+
+    override fun write(value: List<TabStopInfo>, buf: ByteBuffer) {
+        buf.putInt(value.size)
+        value.iterator().forEach {
+            FfiConverterTypeTabStopInfo.write(it, buf)
         }
     }
 }

@@ -59,14 +59,14 @@ fn substitutes(family: &str) -> &'static [&'static str] {
     #[cfg(target_os = "macos")]
     const THAI: &[&str] = &["Thonburi", "Ayuthaya", "Sathu", "Krungthep", "Noto Sans Thai", "Tahoma"];
     #[cfg(not(any(windows, target_os = "macos")))]
-    const THAI: &[&str] = &["Noto Sans Thai", "Laksaman", "Garuda", "Waree", "Tlwg Typo", "Loma", "Umpush", "Noto Serif Thai"];
+    const THAI: &[&str] = &["TH Sarabun New", "Sarabun", "Noto Sans Thai", "Laksaman", "Garuda", "Waree", "Tlwg Typo", "Loma", "Umpush", "Noto Serif Thai"];
     // Serif Thai document fonts (Angsana New, EucrosiaUPC, Norasi…) prefer a serif Thai face.
     #[cfg(windows)]
     const THAI_SERIF: &[&str] = &["Angsana New", "AngsanaUPC", "Noto Serif Thai", "Cordia New", "Leelawadee UI", "Tahoma", "Noto Sans Thai"];
     #[cfg(target_os = "macos")]
     const THAI_SERIF: &[&str] = &["Sathu", "Noto Serif Thai", "Thonburi", "Ayuthaya", "Krungthep", "Noto Sans Thai", "Tahoma"];
     #[cfg(not(any(windows, target_os = "macos")))]
-    const THAI_SERIF: &[&str] = &["Noto Serif Thai", "Norasi", "Kinnari", "Noto Sans Thai", "Laksaman", "Garuda", "Waree"];
+    const THAI_SERIF: &[&str] = &["TH Sarabun New", "Noto Serif Thai", "Norasi", "Kinnari", "Noto Sans Thai", "Laksaman", "Garuda", "Waree"];
     // Palatino Linotype / Book Antiqua: macOS ships the same design as "Palatino"; open
     // look-alikes with matching metrics (TeX Gyre Pagella, URW P052 / Palladio) on Linux.
     const PALATINO: &[&str] = &[
@@ -157,7 +157,7 @@ const METRIC_TWINS: &[&[&str]] = &[
     &["Calibri", "Carlito"],
     &["Cambria", "Caladea"],
     &["Palatino Linotype", "Palatino", "Book Antiqua", "TeX Gyre Pagella", "P052", "URW Palladio L", "Palladio"],
-    &["TH SarabunPSK", "TH Sarabun New"],
+    &["TH SarabunPSK", "TH Sarabun PSK", "TH Sarabun New", "TH Sarabun", "TH Sarabun IT9", "TH SarabunIT๙"],
 ];
 
 /// The fonts that measure like `family` ([`METRIC_TWINS`]), in the order they are tried, without
@@ -276,6 +276,8 @@ fn is_thai(f: &str) -> bool {
         "th sarabunpsk",
         "th sarabun psk",
         "th sarabun",
+        "th sarabun it9",
+        "th sarabunit๙",
         "thonburi",
         "ayuthaya",
         "sathu",
@@ -485,7 +487,10 @@ mod tests {
         assert!(metric_compatible("Arial CE", "Helvetica"));
         assert!(metric_compatible("Book Antiqua", "TeX Gyre Pagella"));
         assert!(metric_compatible("TH SarabunPSK", "TH Sarabun New"));
+        assert!(metric_compatible("TH Sarabun PSK", "TH Sarabun New"));
         assert!(metric_compatible("th sarabun new", "TH SarabunPSK"));
+        assert!(metric_compatible("th sarabun new", "TH Sarabun PSK"));
+        assert!(metric_compatible("TH Sarabun IT9", "TH Sarabun New"));
         assert!(!metric_compatible("Calibri", "Helvetica Neue"));
         assert!(!metric_compatible("Open Sans", "Carlito"));
         assert!(!metric_compatible("Times New Roman", "Times"));

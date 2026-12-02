@@ -120,6 +120,7 @@ fn plain_chars(c: &CharProps) -> CharProps {
     CharProps {
         hidden: c.hidden,
         lang: c.lang.clone(),
+        lang_ea: c.lang_ea.clone(),
         no_proof: c.no_proof,
         rtl: c.rtl,
         cs: c.cs,

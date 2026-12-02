@@ -227,7 +227,7 @@ fn new(s: &mut Session, v: &Value) -> CmdResult {
 fn normal_document(s: &Session) -> Document {
     let mut d = s.blank_document();
     if let Some(lang) = &s.editing_lang {
-        d.styles.default_chr.lang = Some(lang.clone());
+        crate::session::apply_editing_lang(&mut d.styles.default_chr, lang);
     }
     if s.thai_defaults {
         d.apply_khiankrub_blank_defaults();
@@ -260,7 +260,7 @@ fn open(s: &mut Session, v: &Value) -> CmdResult {
     if let Some(lang) = &s.editing_lang
         && matches!(ext.as_str(), "txt" | "text" | "md" | "markdown")
     {
-        doc.styles.default_chr.lang = Some(lang.clone());
+        crate::session::apply_editing_lang(&mut doc.styles.default_chr, lang);
     }
     // Nor fonts: they get a new document's.
     if s.thai_defaults && matches!(ext.as_str(), "txt" | "text" | "md" | "markdown") {

@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex, OnceLock, RwLock};
 
 use serde_json::{Value, json};
 use wordcraft_doc::para::{InlineObject, Wrap};
-use wordcraft_doc::props::{Align, LineSpacing, TextDirection};
+use wordcraft_doc::props::{Align, LineSpacing, TabAlign, TabLeader, TextDirection};
 use wordcraft_doc::section::NumFormat;
 use wordcraft_doc::{Document, Pos, StoryRef};
 use wordcraft_engine::{Selection, Session};
@@ -51,6 +51,35 @@ impl KhianKrubError {
 pub struct PageSizeInfo {
     pub width_pt: f32,
     pub height_pt: f32,
+    pub body_x_pt: f32,
+    pub body_w_pt: f32,
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct TabStopInfo {
+    pub pos_pt: f32,
+    /// `"left"` | `"center"` | `"right"` | `"decimal"` | `"bar"`
+    pub align: String,
+    /// `"none"` | `"dot"` | `"hyphen"` | `"underscore"` | `"middleDot"`
+    pub leader: String,
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct RulerState {
+    pub page_index: u32,
+    pub page_width_pt: f32,
+    pub margin_left_pt: f32,
+    pub margin_right_pt: f32,
+    /// Active text column's left edge in page points (equals `margin_left_pt`, or active table cell's text left edge).
+    pub col_x_pt: f32,
+    /// Active text column's width in page points (equals body width, or active table cell's text width).
+    pub col_width_pt: f32,
+    pub indent_left_pt: f32,
+    pub indent_right_pt: f32,
+    pub indent_first_pt: f32,
+    pub para_bidi: bool,
+    pub default_tab_pt: f32,
+    pub tabs: Vec<TabStopInfo>,
 }
 
 #[derive(Debug, Clone, uniffi::Record)]
@@ -104,6 +133,7 @@ pub struct EditorState {
     pub selection_rects: Vec<PageRectInfo>,
     pub selected_object: Option<SelectedObjectInfo>,
     pub pages: Vec<PageSizeInfo>,
+    pub ruler: RulerState,
     pub status_message: String,
 }
 
@@ -367,7 +397,8 @@ impl Inner {
         if thai_defaults {
             session.set_thai_defaults(true);
         }
-        session.set_editing_language(Some("th-TH"));
+        // Keep Latin editing language as default (`en-US`), while Thai defaults set `lang_bidi = "th-TH"`
+        // so Microsoft Word applies both English and Thai proofing/word-breaking properly.
         let initial_wc = session.word_count().min(u32::MAX as usize) as u32;
         Self {
             session,
@@ -688,11 +719,90 @@ impl Inner {
             Vec::new()
         };
 
-        let pages = layout.pages.iter().map(|p| PageSizeInfo { width_pt: p.w, height_pt: p.h }).collect();
+        let pages: Vec<PageSizeInfo> = layout
+            .pages
+            .iter()
+            .map(|p| PageSizeInfo { width_pt: p.w, height_pt: p.h, body_x_pt: p.body.x, body_w_pt: p.body.w })
+            .collect();
+
+        let active_pi = caret
+            .as_ref()
+            .map(|c| c.page as usize)
+            .or_else(|| selection_rects.first().map(|r| r.page as usize))
+            .unwrap_or(s.page_hint)
+            .min(layout.pages.len().saturating_sub(1));
+        let (page_w, margin_l, margin_r, col_x, col_w) = if let Some(pg) = layout.pages.get(active_pi) {
+            let cell_area = s.sel.focus.path.cell().and_then(|(tp, r, c)| {
+                let story = s.sel.focus.story;
+                let cell_rect = pg.items.iter().find_map(|it| match it {
+                    Placed::Cell { rect, table, row, cell, story: st, .. }
+                        if *table == tp && *st == story && *row == r && *cell == c =>
+                    {
+                        Some(*rect)
+                    }
+                    _ => None,
+                })?;
+                let tbl = s.doc.table(story, &tp)?;
+                let m = wordcraft_layout::cell_margins(&s.doc, tbl, r, c);
+                let (cl, cr) = (m[1].max(0.0), m[3].max(0.0));
+                Some((cell_rect.x + cl, (cell_rect.w - cl - cr).max(1.0)))
+            });
+            let (cx, cw) = cell_area.unwrap_or((pg.body.x, pg.body.w));
+            (pg.w, pg.body.x, (pg.w - pg.body.right()).max(0.0), cx, cw)
+        } else {
+            let sp = &s.doc.last_section;
+            (sp.page_w, sp.margin_left, sp.margin_right, sp.margin_left, sp.text_width())
+        };
+        let ruler_tabs: Vec<TabStopInfo> = resolved_para
+            .tabs
+            .iter()
+            .filter(|t| t.align != TabAlign::Clear)
+            .map(|t| TabStopInfo {
+                pos_pt: t.pos,
+                align: match t.align {
+                    TabAlign::Center => "center",
+                    TabAlign::Right => "right",
+                    TabAlign::Decimal => "decimal",
+                    TabAlign::Bar => "bar",
+                    TabAlign::Left | TabAlign::Clear => "left",
+                }
+                .to_string(),
+                leader: match t.leader {
+                    TabLeader::Dot => "dot",
+                    TabLeader::Hyphen => "hyphen",
+                    TabLeader::Underscore => "underscore",
+                    TabLeader::MiddleDot => "middleDot",
+                    TabLeader::None => "none",
+                }
+                .to_string(),
+            })
+            .collect();
+        let ruler = RulerState {
+            page_index: active_pi as u32,
+            page_width_pt: page_w,
+            margin_left_pt: margin_l,
+            margin_right_pt: margin_r,
+            col_x_pt: col_x,
+            col_width_pt: col_w,
+            indent_left_pt: resolved_para.indent_left,
+            indent_right_pt: resolved_para.indent_right,
+            indent_first_pt: resolved_para.indent_first,
+            para_bidi: resolved_para.bidi,
+            default_tab_pt: s.doc.settings.default_tab,
+            tabs: ruler_tabs,
+        };
+
         let rev = self.session.rev();
         let word_count = self.last_word_count;
         let selected_preview = self.preview_selected_text(512);
         let s = &self.session;
+
+        let font_name = fmt.get("font").and_then(Value::as_str).map(str::to_string);
+        let font_shown_as = fmt
+            .get("fontShownAs")
+            .and_then(Value::as_str)
+            .filter(|sub| font_name.as_deref().is_none_or(|req| wordcraft_engine::cmd::font::warns(req, sub)))
+            .map(str::to_string);
 
         EditorState {
             rev,
@@ -705,8 +815,8 @@ impl Inner {
             redo_label: s.redo_label().map(str::to_string),
             has_selection: !s.sel.is_collapsed(),
             selected_text: selected_preview,
-            font_name: fmt.get("font").and_then(Value::as_str).map(str::to_string),
-            font_shown_as: fmt.get("fontShownAs").and_then(Value::as_str).map(str::to_string),
+            font_name,
+            font_shown_as,
             font_size: fmt.get("size").and_then(Value::as_f64).map(|x| x as f32),
             bold: fmt.get("bold").and_then(Value::as_bool).unwrap_or(false),
             italic: fmt.get("italic").and_then(Value::as_bool).unwrap_or(false),
@@ -721,6 +831,7 @@ impl Inner {
             selection_rects,
             selected_object,
             pages,
+            ruler,
             status_message: s.status.clone(),
         }
     }
@@ -1808,6 +1919,83 @@ mod tests {
         let t = Instant::now();
         let fams = list_fonts();
         eprintln!("list_fonts ({} families): {:.2} ms", fams.len(), t.elapsed().as_secs_f64() * 1e3);
+    }
+
+    #[test]
+    fn thai_blank_and_fix_thai_word_compat_produce_valid_word_ooxml() {
+        let doc = DocumentSession::new_thai_blank();
+        doc.commit_text("Reason (2000) อธิบายระบบความปลอดภัยผ่านแนวป้องกันหลายชั้น".into()).unwrap();
+        doc.run_command("para.justify".into(), "{}".into()).unwrap();
+        assert_eq!(doc.get_state().unwrap().align, "justify");
+
+        let fixed_state = doc.run_command("para.fixThaiWordCompat".into(), "{}".into()).unwrap();
+        assert_eq!(fixed_state.align, "thaiDistribute");
+        assert!(fixed_state.can_undo);
+
+        let bytes = doc.save_bytes("test.docx".into()).unwrap();
+        let mut z = zip::ZipArchive::new(std::io::Cursor::new(&bytes)).unwrap();
+        let mut styles = String::new();
+        std::io::Read::read_to_string(&mut z.by_name("word/styles.xml").unwrap(), &mut styles).unwrap();
+        assert!(
+            styles.contains(r#"<w:lang w:val="en-US" w:eastAsia="en-US" w:bidi="th-TH"/>"#),
+            "FFI blank doc must emit en-US + th-TH bidi lang, not bare th-TH: {styles}"
+        );
+        let mut settings = String::new();
+        std::io::Read::read_to_string(&mut z.by_name("word/settings.xml").unwrap(), &mut settings).unwrap();
+        assert!(
+            settings.contains(r#"<w:themeFontLang w:val="en-US" w:bidi="th-TH"/>"#),
+            "FFI blank doc must emit w:themeFontLang w:bidi=th-TH: {settings}"
+        );
+
+        let undone = doc.run_command("edit.undo".into(), "{}".into()).unwrap();
+        assert_eq!(undone.align, "justify");
+    }
+
+    #[test]
+    fn ruler_state_tracks_indents_and_tab_stops_roundtrip() {
+        let doc = DocumentSession::new_thai_blank();
+        let st0 = doc.get_state().unwrap();
+        assert!((st0.ruler.page_width_pt - 595.28).abs() < 1.0);
+        assert!((st0.ruler.margin_left_pt - 72.0).abs() < 1.0);
+        assert!((st0.ruler.margin_right_pt - 72.0).abs() < 1.0);
+        assert!(st0.ruler.tabs.is_empty());
+
+        let st1 = doc
+            .run_command("para.indents".into(), json!({"left": 18.0, "right": 14.0, "firstLine": 36.0}).to_string())
+            .unwrap();
+        assert!((st1.ruler.indent_left_pt - 18.0).abs() < 0.05);
+        assert!((st1.ruler.indent_right_pt - 14.0).abs() < 0.05);
+        assert!((st1.ruler.indent_first_pt - 36.0).abs() < 0.05);
+
+        let st2 = doc
+            .run_command(
+                "para.tabs".into(),
+                json!({
+                    "set": [
+                        {"pos": 144.0, "align": "center", "leader": "dot"},
+                        {"pos": 360.0, "align": "right", "leader": "underscore"}
+                    ],
+                    "default": 42.5
+                })
+                .to_string(),
+            )
+            .unwrap();
+        assert_eq!(st2.ruler.tabs.len(), 2);
+        assert_eq!(st2.ruler.tabs[0].align, "center");
+        assert_eq!(st2.ruler.tabs[0].leader, "dot");
+        assert!((st2.ruler.tabs[1].pos_pt - 360.0).abs() < 0.1);
+        assert_eq!(st2.ruler.tabs[1].align, "right");
+        assert!((st2.ruler.default_tab_pt - 42.5).abs() < 0.1);
+
+        let st3 = doc.run_command("para.tabs".into(), json!({"clear": [144.0]}).to_string()).unwrap();
+        assert_eq!(st3.ruler.tabs.len(), 1);
+        assert_eq!(st3.ruler.tabs[0].align, "right");
+
+        let st4 = doc.run_command("para.tabs".into(), json!({"clearAll": true}).to_string()).unwrap();
+        assert!(st4.ruler.tabs.is_empty());
+
+        let st_undo = doc.run_command("edit.undo".into(), "{}".into()).unwrap();
+        assert_eq!(st_undo.ruler.tabs.len(), 1);
     }
 }
 

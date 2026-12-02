@@ -61,6 +61,7 @@ import androidx.compose.material.icons.automirrored.filled.FormatAlignRight
 import androidx.compose.material.icons.automirrored.filled.FormatIndentDecrease
 import androidx.compose.material.icons.automirrored.filled.FormatIndentIncrease
 import androidx.compose.material.icons.automirrored.filled.FormatListBulleted
+import androidx.compose.material.icons.automirrored.filled.KeyboardTab
 import androidx.compose.material.icons.automirrored.filled.Redo
 import androidx.compose.material.icons.automirrored.filled.Undo
 import androidx.compose.material.icons.filled.Check
@@ -97,6 +98,8 @@ import androidx.compose.material.icons.filled.SaveAs
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.SelectAll
 import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.filled.Straighten
+import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.ZoomIn
 import androidx.compose.material.icons.filled.ZoomOut
@@ -166,6 +169,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.PopupProperties
+import app.khiankrub.android.DocumentStorage
 import app.khiankrub.android.FontCatalogEntry
 import app.khiankrub.android.FontManager
 import kotlinx.coroutines.Dispatchers
@@ -176,6 +180,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
+import org.json.JSONArray
 import org.json.JSONObject
 import uniffi.khiankrub_ffi.DocumentSession
 import uniffi.khiankrub_ffi.EditorState
@@ -357,6 +362,7 @@ private enum class ActiveSheet {
     ALIGNMENT,
     LINE_SPACING,
     NUMBERING,
+    TABS,
     OBJECT_SIZE,
     OBJECT_WRAP,
 }
@@ -411,6 +417,22 @@ fun DocumentEditorScreen(
     var showDiscardDialog by remember { mutableStateOf(false) }
     var showInfoDialog by remember { mutableStateOf(false) }
     var activeSheet by remember { mutableStateOf(ActiveSheet.NONE) }
+    var showRuler by remember { mutableStateOf(DocumentStorage.getShowRuler(context)) }
+    var rulerUseCm by remember { mutableStateOf(DocumentStorage.getRulerUseCm(context)) }
+    var selectedTabKind by remember { mutableStateOf("left") }
+    var rulerGuide by remember { mutableStateOf<RulerGuideOverlay?>(null) }
+
+    fun setShowRulerPersisted(on: Boolean) {
+        showRuler = on
+        DocumentStorage.setShowRuler(context, on)
+        if (!on) rulerGuide = null
+    }
+
+    fun toggleRulerUnitPersisted() {
+        val next = !rulerUseCm
+        rulerUseCm = next
+        DocumentStorage.setRulerUseCm(context, next)
+    }
     // Read ONLY inside Canvas draw scope so 530ms caret blink triggers zero recompositions!
     val caretBlinkState = remember { mutableStateOf(true) }
     var imeView by remember { mutableStateOf<EditorInputView?>(null) }
@@ -480,6 +502,7 @@ fun DocumentEditorScreen(
         }
     }
     val listState = rememberLazyListState()
+    val hScrollState = rememberScrollState()
     val sessionDispatcher = remember(session) { Dispatchers.Default.limitedParallelism(1) }
     val renderSemaphore = remember(session) { Semaphore(2) }
     val dragChannel = remember(session) { Channel<Triple<Boolean, Int, Offset>>(Channel.CONFLATED) }
@@ -1129,6 +1152,29 @@ fun DocumentEditorScreen(
                                         externalKeyboardMode = !externalKeyboardMode
                                     },
                                 )
+                                DropdownMenuItem(
+                                    text = { Text("แสดงไม้บรรทัดและแท็บ") },
+                                    leadingIcon = {
+                                        Icon(
+                                            if (showRuler) Icons.Default.Check else Icons.Default.Straighten,
+                                            contentDescription = null,
+                                        )
+                                    },
+                                    onClick = {
+                                        showOverflowMenu = false
+                                        setShowRulerPersisted(!showRuler)
+                                    },
+                                )
+                                if (!isViewOnly) {
+                                    DropdownMenuItem(
+                                        text = { Text("ตั้งค่าแท็บและระยะเยื้อง…") },
+                                        leadingIcon = { Icon(Icons.Default.Tune, contentDescription = null) },
+                                        onClick = {
+                                            showOverflowMenu = false
+                                            openSheetFast(ActiveSheet.TABS)
+                                        },
+                                    )
+                                }
                                 HorizontalDivider()
                                 DropdownMenuItem(
                                     text = { Text("บันทึกเป็นไฟล์ใหม่ (.docx)…") },
@@ -1166,6 +1212,17 @@ fun DocumentEditorScreen(
                                         text = { Text("แทรกรูปภาพ…") },
                                         leadingIcon = { Icon(Icons.Default.Image, contentDescription = null) },
                                         onClick = { showOverflowMenu = false; flushThenRun(onPickPicture) },
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text("ปรับรูปแบบไทยสำหรับ Word (กระจายไทย)") },
+                                        leadingIcon = { Icon(Icons.Default.FormatAlignJustify, contentDescription = null) },
+                                        onClick = {
+                                            showOverflowMenu = false
+                                            runCmd("para.fixThaiWordCompat")
+                                            scope.launch {
+                                                snackbarHostState.showSnackbar("ปรับจัดแนวกระจายไทยและภาษาไทยสำหรับ MS Word แล้ว (กดเลิกทำได้)")
+                                            }
+                                        },
                                     )
                                 }
                                 DropdownMenuItem(
@@ -1208,7 +1265,9 @@ fun DocumentEditorScreen(
                             pageCount = state.pageCount.toInt(),
                             userZoom = userZoom,
                             darkPage = darkPage,
+                            showRuler = showRuler,
                             onExitViewOnly = { isViewOnly = false },
+                            onToggleRuler = { setShowRulerPersisted(!showRuler) },
                             onToggleFind = { showFindBar = !showFindBar },
                             onToggleDarkPage = { darkPage = !darkPage },
                             onZoomOut = { userZoom = (userZoom - 0.15f).coerceIn(0.6f, 3.5f) },
@@ -1228,6 +1287,10 @@ fun DocumentEditorScreen(
                             isNumbered = state.isNumbered,
                             userZoom = userZoom,
                             externalKeyboardMode = externalKeyboardMode,
+                            showRuler = showRuler,
+                            onToggleRuler = { setShowRulerPersisted(!showRuler) },
+                            onInsertTab = { runCmd("text.tab", messageOnError = false) },
+                            onOpenTabsSheet = { openSheetFast(ActiveSheet.TABS) },
                             onZoomOut = { userZoom = (userZoom - 0.15f).coerceIn(0.6f, 3.5f) },
                             onZoomReset = { userZoom = 1.0f },
                             onZoomIn = { userZoom = (userZoom + 0.15f).coerceIn(0.6f, 3.5f) },
@@ -1378,6 +1441,69 @@ fun DocumentEditorScreen(
                     }
                 }
 
+                val containerWidthPx = viewportWidthPxInt.toFloat()
+                val maxZoomedPageWidthPx = state.pages.maxOfOrNull { p ->
+                    val pageFitScale = ((containerWidthPx - horizontalMarginPx).coerceAtLeast(100f)) / p.widthPt.coerceAtLeast(1f)
+                    p.widthPt * pageFitScale * userZoom
+                } ?: (containerWidthPx - horizontalMarginPx)
+                val totalContentWidthPx = max(containerWidthPx, maxZoomedPageWidthPx + horizontalMarginPx)
+                val totalContentWidthDp = with(density) { totalContentWidthPx.toDp() }
+
+                if (showRuler) {
+                    val activePageIdx = state.ruler.pageIndex.toInt().coerceIn(0, (state.pages.size - 1).coerceAtLeast(0))
+                    val activePageW = state.pages.getOrNull(activePageIdx)?.widthPt
+                        ?: state.ruler.pageWidthPt.coerceAtLeast(1f)
+                    val activeFitScale = ((containerWidthPx - horizontalMarginPx).coerceAtLeast(100f)) / activePageW.coerceAtLeast(1f)
+                    val activeDisplayScale = activeFitScale * userZoom
+                    val activePageWidthPx = activePageW * activeDisplayScale
+                    val pageLeftInViewportPx = (totalContentWidthPx - activePageWidthPx) / 2f - hScrollState.value
+
+                    HorizontalRulerBar(
+                        ruler = state.ruler,
+                        displayScale = activeDisplayScale,
+                        pageLeftInViewportPx = pageLeftInViewportPx,
+                        darkTheme = darkPage,
+                        readOnly = isViewOnly,
+                        useCm = rulerUseCm,
+                        selectedTabKind = selectedTabKind,
+                        onCycleTabKind = { selectedTabKind = nextTabKind(selectedTabKind) },
+                        onToggleUnit = { toggleRulerUnitPersisted() },
+                        onInsertTab = { runCmd("text.tab", messageOnError = false) },
+                        onOpenTabsSheet = { openSheetFast(ActiveSheet.TABS) },
+                        onCloseRuler = { setShowRulerPersisted(false) },
+                        onCommitIndents = { leftPt, rightPt, firstLinePt ->
+                            val params = JSONObject()
+                            if (leftPt != null) params.put("left", leftPt.toDouble())
+                            if (rightPt != null) params.put("right", rightPt.toDouble())
+                            if (firstLinePt != null) params.put("firstLine", firstLinePt.toDouble())
+                            runCmd("para.indents", params)
+                        },
+                        onCommitTabSet = { posPt, align, leader ->
+                            val stop = JSONObject()
+                                .put("pos", posPt.toDouble())
+                                .put("align", align)
+                                .put("leader", leader)
+                            runCmd("para.tabs", JSONObject().put("set", JSONArray().put(stop)))
+                        },
+                        onCommitTabMove = { oldPosPt, newPosPt, align, leader ->
+                            val stop = JSONObject()
+                                .put("pos", newPosPt.toDouble())
+                                .put("align", align)
+                                .put("leader", leader)
+                            runCmd(
+                                "para.tabs",
+                                JSONObject()
+                                    .put("clear", JSONArray().put(oldPosPt.toDouble()))
+                                    .put("set", JSONArray().put(stop))
+                            )
+                        },
+                        onCommitTabClear = { posPt ->
+                            runCmd("para.tabs", JSONObject().put("clear", JSONArray().put(posPt.toDouble())))
+                        },
+                        onGuideChanged = { rulerGuide = it },
+                    )
+                }
+
                 // Single-pass Box (NO SubcomposeLayout / BoxWithConstraints!) — height changes from
                 // keyboard opening/closing never trigger recomposition of the document viewport!
                 Box(
@@ -1394,21 +1520,11 @@ fun DocumentEditorScreen(
                             }
                         }
                 ) {
-                    val containerWidthPx = viewportWidthPxInt.toFloat()
-
-                    val hScrollState = rememberScrollState()
                     val pageCoordsMap = remember(session) { HashMap<Int, LayoutCoordinates>() }
                     var lastCommittedZoom by remember { mutableFloatStateOf(userZoom) }
                     var lastCommittedWidthPx by remember { mutableFloatStateOf(containerWidthPx) }
                     var pinchFocalPair by remember { mutableStateOf<Pair<Float, Float>?>(null) }
                     var pendingFocalAdjust by remember { mutableStateOf<Pair<Float, Float>?>(null) }
-
-                    val maxZoomedPageWidthPx = state.pages.maxOfOrNull { p ->
-                        val pageFitScale = ((containerWidthPx - horizontalMarginPx).coerceAtLeast(100f)) / p.widthPt.coerceAtLeast(1f)
-                        p.widthPt * pageFitScale * userZoom
-                    } ?: (containerWidthPx - horizontalMarginPx)
-                    val totalContentWidthPx = max(containerWidthPx, maxZoomedPageWidthPx + horizontalMarginPx)
-                    val totalContentWidthDp = with(density) { totalContentWidthPx.toDp() }
 
                     SideEffect {
                         if (userZoom != lastCommittedZoom) {
@@ -2212,6 +2328,10 @@ fun DocumentEditorScreen(
                             },
                         )
                     }
+
+                    rulerGuide?.let { guide ->
+                        RulerVerticalGuideOverlay(guide = guide)
+                    }
                 }
             }
         }
@@ -2308,6 +2428,37 @@ fun DocumentEditorScreen(
                                     activeSheet = ActiveSheet.NONE
                                     runCmd("para.numbering", JSONObject().put("off", true))
                                 },
+                            )
+                            ActiveSheet.TABS -> TabsSettingsSheet(
+                                ruler = state.ruler,
+                                useCm = rulerUseCm,
+                                onToggleUnit = { toggleRulerUnitPersisted() },
+                                onAddTab = { posPt, align, leader ->
+                                    val stop = JSONObject()
+                                        .put("pos", posPt.toDouble())
+                                        .put("align", align)
+                                        .put("leader", leader)
+                                    runCmd("para.tabs", JSONObject().put("set", JSONArray().put(stop)))
+                                },
+                                onClearTab = { posPt ->
+                                    runCmd("para.tabs", JSONObject().put("clear", JSONArray().put(posPt.toDouble())))
+                                },
+                                onClearAllTabs = {
+                                    runCmd("para.tabs", JSONObject().put("clearAll", true))
+                                },
+                                onSetDefaultTab = { defaultPt ->
+                                    runCmd("para.tabs", JSONObject().put("default", defaultPt.toDouble()))
+                                },
+                                onApplyIndentPreset = { leftPt, rightPt, firstLinePt ->
+                                    runCmd(
+                                        "para.indents",
+                                        JSONObject()
+                                            .put("left", leftPt.toDouble())
+                                            .put("right", rightPt.toDouble())
+                                            .put("firstLine", firstLinePt.toDouble())
+                                    )
+                                },
+                                onClose = { activeSheet = ActiveSheet.NONE },
                             )
                             ActiveSheet.OBJECT_SIZE -> {
                                 val obj = state.selectedObject
@@ -2523,7 +2674,9 @@ private fun ReaderBottomBar(
     pageCount: Int,
     userZoom: Float,
     darkPage: Boolean,
+    showRuler: Boolean,
     onExitViewOnly: () -> Unit,
+    onToggleRuler: () -> Unit,
     onToggleFind: () -> Unit,
     onToggleDarkPage: () -> Unit,
     onZoomOut: () -> Unit,
@@ -2561,6 +2714,7 @@ private fun ReaderBottomBar(
             )
         }
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+            FmtIconBtn(Icons.Default.Straighten, "ไม้บรรทัด", showRuler, onToggleRuler)
             FmtIconBtn(Icons.Default.Search, "ค้นหา", false, onToggleFind)
             FmtIconBtn(Icons.Default.DarkMode, "โหมดมืด", darkPage, onToggleDarkPage)
             FmtIconBtn(Icons.Default.ZoomOut, "ย่อ", false, onZoomOut)
@@ -2605,6 +2759,10 @@ private fun FormattingBottomBar(
     isNumbered: Boolean,
     userZoom: Float,
     externalKeyboardMode: Boolean,
+    showRuler: Boolean,
+    onToggleRuler: () -> Unit,
+    onInsertTab: () -> Unit,
+    onOpenTabsSheet: () -> Unit,
     onZoomOut: () -> Unit,
     onZoomReset: () -> Unit,
     onZoomIn: () -> Unit,
@@ -2637,6 +2795,33 @@ private fun FormattingBottomBar(
         horizontalArrangement = Arrangement.spacedBy(4.dp),
     ) {
         SoftKeyboardToggleIconBtn(onToggle = onToggleSoftKeyboard)
+
+        Surface(
+            shape = RoundedCornerShape(8.dp),
+            color = if (showRuler) KhianKrubColors.BandNavy else MaterialTheme.colorScheme.surfaceVariant,
+            modifier = Modifier
+                .height(36.dp)
+                .clickable(onClick = onToggleRuler),
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Straighten,
+                    contentDescription = "แสดง/ซ่อนไม้บรรทัดและแท็บ",
+                    tint = if (showRuler) KhianKrubColors.BandGold else MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(16.dp),
+                )
+                Text(
+                    text = "ไม้บรรทัด",
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = if (showRuler) FontWeight.Bold else FontWeight.Normal,
+                    color = if (showRuler) Color.White else MaterialTheme.colorScheme.onSurface,
+                )
+            }
+        }
 
         Surface(
             shape = RoundedCornerShape(8.dp),
@@ -2732,6 +2917,8 @@ private fun FormattingBottomBar(
         FmtIconBtn(alignIcon, "การจัดแนว", false, onOpenAlignSheet)
         FmtIconBtn(Icons.AutoMirrored.Filled.FormatListBulleted, "หัวข้อย่อย", isBulleted, onToggleBullets)
         FmtIconBtn(Icons.Default.FormatListNumbered, "เลขลำดับ", isNumbered, onOpenNumberingSheet)
+        FmtIconBtn(Icons.AutoMirrored.Filled.KeyboardTab, "แทรกแท็บ (Tab)", false, onInsertTab)
+        FmtIconBtn(Icons.Default.Tune, "ตั้งค่าแท็บและระยะเยื้อง", false, onOpenTabsSheet)
         FmtIconBtn(Icons.AutoMirrored.Filled.FormatIndentIncrease, "เพิ่มการเยื้อง", false, onIndent)
         FmtIconBtn(Icons.AutoMirrored.Filled.FormatIndentDecrease, "ลดการเยื้อง", false, onOutdent)
         FmtIconBtn(Icons.Default.FormatLineSpacing, "ระยะห่างบรรทัด", false, onOpenLineSpacingSheet)
