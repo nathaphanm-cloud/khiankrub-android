@@ -2324,6 +2324,14 @@ data class EditorState (
     , 
     var `lineSpacing`: kotlin.Float
     , 
+    var `spaceBeforePt`: kotlin.Float
+    , 
+    var `spaceAfterPt`: kotlin.Float
+    , 
+    var `keepNext`: kotlin.Boolean
+    , 
+    var `pageBreakBefore`: kotlin.Boolean
+    , 
     var `caret`: PageRectInfo?
     , 
     var `selectionRects`: List<PageRectInfo>
@@ -2335,6 +2343,8 @@ data class EditorState (
     var `ruler`: RulerState
     , 
     var `headerFooter`: HeaderFooterState
+    , 
+    var `table`: TableState
     , 
     var `statusMessage`: kotlin.String
     
@@ -2380,12 +2390,17 @@ public object FfiConverterTypeEditorState: FfiConverterRustBuffer<EditorState> {
             FfiConverterBoolean.read(buf),
             FfiConverterBoolean.read(buf),
             FfiConverterFloat.read(buf),
+            FfiConverterFloat.read(buf),
+            FfiConverterFloat.read(buf),
+            FfiConverterBoolean.read(buf),
+            FfiConverterBoolean.read(buf),
             FfiConverterOptionalTypePageRectInfo.read(buf),
             FfiConverterSequenceTypePageRectInfo.read(buf),
             FfiConverterOptionalTypeSelectedObjectInfo.read(buf),
             FfiConverterSequenceTypePageSizeInfo.read(buf),
             FfiConverterTypeRulerState.read(buf),
             FfiConverterTypeHeaderFooterState.read(buf),
+            FfiConverterTypeTableState.read(buf),
             FfiConverterString.read(buf),
         )
     }
@@ -2418,12 +2433,17 @@ public object FfiConverterTypeEditorState: FfiConverterRustBuffer<EditorState> {
             FfiConverterBoolean.allocationSize(value.`isBulleted`) +
             FfiConverterBoolean.allocationSize(value.`isNumbered`) +
             FfiConverterFloat.allocationSize(value.`lineSpacing`) +
+            FfiConverterFloat.allocationSize(value.`spaceBeforePt`) +
+            FfiConverterFloat.allocationSize(value.`spaceAfterPt`) +
+            FfiConverterBoolean.allocationSize(value.`keepNext`) +
+            FfiConverterBoolean.allocationSize(value.`pageBreakBefore`) +
             FfiConverterOptionalTypePageRectInfo.allocationSize(value.`caret`) +
             FfiConverterSequenceTypePageRectInfo.allocationSize(value.`selectionRects`) +
             FfiConverterOptionalTypeSelectedObjectInfo.allocationSize(value.`selectedObject`) +
             FfiConverterSequenceTypePageSizeInfo.allocationSize(value.`pages`) +
             FfiConverterTypeRulerState.allocationSize(value.`ruler`) +
             FfiConverterTypeHeaderFooterState.allocationSize(value.`headerFooter`) +
+            FfiConverterTypeTableState.allocationSize(value.`table`) +
             FfiConverterString.allocationSize(value.`statusMessage`)
     )
 
@@ -2455,12 +2475,17 @@ public object FfiConverterTypeEditorState: FfiConverterRustBuffer<EditorState> {
             FfiConverterBoolean.write(value.`isBulleted`, buf)
             FfiConverterBoolean.write(value.`isNumbered`, buf)
             FfiConverterFloat.write(value.`lineSpacing`, buf)
+            FfiConverterFloat.write(value.`spaceBeforePt`, buf)
+            FfiConverterFloat.write(value.`spaceAfterPt`, buf)
+            FfiConverterBoolean.write(value.`keepNext`, buf)
+            FfiConverterBoolean.write(value.`pageBreakBefore`, buf)
             FfiConverterOptionalTypePageRectInfo.write(value.`caret`, buf)
             FfiConverterSequenceTypePageRectInfo.write(value.`selectionRects`, buf)
             FfiConverterOptionalTypeSelectedObjectInfo.write(value.`selectedObject`, buf)
             FfiConverterSequenceTypePageSizeInfo.write(value.`pages`, buf)
             FfiConverterTypeRulerState.write(value.`ruler`, buf)
             FfiConverterTypeHeaderFooterState.write(value.`headerFooter`, buf)
+            FfiConverterTypeTableState.write(value.`table`, buf)
             FfiConverterString.write(value.`statusMessage`, buf)
     }
 }
@@ -3210,6 +3235,143 @@ public object FfiConverterTypeTabStopInfo: FfiConverterRustBuffer<TabStopInfo> {
             FfiConverterFloat.write(value.`posPt`, buf)
             FfiConverterString.write(value.`align`, buf)
             FfiConverterString.write(value.`leader`, buf)
+    }
+}
+
+
+
+data class TableState (
+    var `inTable`: kotlin.Boolean
+    , 
+    var `rowIndex`: kotlin.UInt
+    , 
+    var `colIndex`: kotlin.UInt
+    , 
+    var `rowCount`: kotlin.UInt
+    , 
+    var `colCount`: kotlin.UInt
+    , 
+    var `selectedCells`: kotlin.UInt
+    , 
+    var `styleId`: kotlin.String
+    , 
+    /**
+     * `"left"` | `"center"` | `"right"`
+     */
+    var `tableAlign`: kotlin.String
+    , 
+    /**
+     * `"top"` | `"center"` | `"bottom"`
+     */
+    var `cellValign`: kotlin.String
+    , 
+    var `cellShadingHex`: kotlin.String?
+    , 
+    /**
+     * `"horizontal"` | `"down"` | `"up"`
+     */
+    var `textDirection`: kotlin.String
+    , 
+    var `headerRow`: kotlin.Boolean
+    , 
+    var `totalRow`: kotlin.Boolean
+    , 
+    var `bandedRows`: kotlin.Boolean
+    , 
+    var `firstColumn`: kotlin.Boolean
+    , 
+    var `lastColumn`: kotlin.Boolean
+    , 
+    var `bandedColumns`: kotlin.Boolean
+    , 
+    var `repeatHeaderRow`: kotlin.Boolean
+    , 
+    var `colWidthPt`: kotlin.Float
+    , 
+    var `rowHeightPt`: kotlin.Float?
+    
+){
+    
+
+    
+
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeTableState: FfiConverterRustBuffer<TableState> {
+    override fun read(buf: ByteBuffer): TableState {
+        return TableState(
+            FfiConverterBoolean.read(buf),
+            FfiConverterUInt.read(buf),
+            FfiConverterUInt.read(buf),
+            FfiConverterUInt.read(buf),
+            FfiConverterUInt.read(buf),
+            FfiConverterUInt.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterOptionalString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterBoolean.read(buf),
+            FfiConverterBoolean.read(buf),
+            FfiConverterBoolean.read(buf),
+            FfiConverterBoolean.read(buf),
+            FfiConverterBoolean.read(buf),
+            FfiConverterBoolean.read(buf),
+            FfiConverterBoolean.read(buf),
+            FfiConverterFloat.read(buf),
+            FfiConverterOptionalFloat.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: TableState) = (
+            FfiConverterBoolean.allocationSize(value.`inTable`) +
+            FfiConverterUInt.allocationSize(value.`rowIndex`) +
+            FfiConverterUInt.allocationSize(value.`colIndex`) +
+            FfiConverterUInt.allocationSize(value.`rowCount`) +
+            FfiConverterUInt.allocationSize(value.`colCount`) +
+            FfiConverterUInt.allocationSize(value.`selectedCells`) +
+            FfiConverterString.allocationSize(value.`styleId`) +
+            FfiConverterString.allocationSize(value.`tableAlign`) +
+            FfiConverterString.allocationSize(value.`cellValign`) +
+            FfiConverterOptionalString.allocationSize(value.`cellShadingHex`) +
+            FfiConverterString.allocationSize(value.`textDirection`) +
+            FfiConverterBoolean.allocationSize(value.`headerRow`) +
+            FfiConverterBoolean.allocationSize(value.`totalRow`) +
+            FfiConverterBoolean.allocationSize(value.`bandedRows`) +
+            FfiConverterBoolean.allocationSize(value.`firstColumn`) +
+            FfiConverterBoolean.allocationSize(value.`lastColumn`) +
+            FfiConverterBoolean.allocationSize(value.`bandedColumns`) +
+            FfiConverterBoolean.allocationSize(value.`repeatHeaderRow`) +
+            FfiConverterFloat.allocationSize(value.`colWidthPt`) +
+            FfiConverterOptionalFloat.allocationSize(value.`rowHeightPt`)
+    )
+
+    override fun write(value: TableState, buf: ByteBuffer) {
+            FfiConverterBoolean.write(value.`inTable`, buf)
+            FfiConverterUInt.write(value.`rowIndex`, buf)
+            FfiConverterUInt.write(value.`colIndex`, buf)
+            FfiConverterUInt.write(value.`rowCount`, buf)
+            FfiConverterUInt.write(value.`colCount`, buf)
+            FfiConverterUInt.write(value.`selectedCells`, buf)
+            FfiConverterString.write(value.`styleId`, buf)
+            FfiConverterString.write(value.`tableAlign`, buf)
+            FfiConverterString.write(value.`cellValign`, buf)
+            FfiConverterOptionalString.write(value.`cellShadingHex`, buf)
+            FfiConverterString.write(value.`textDirection`, buf)
+            FfiConverterBoolean.write(value.`headerRow`, buf)
+            FfiConverterBoolean.write(value.`totalRow`, buf)
+            FfiConverterBoolean.write(value.`bandedRows`, buf)
+            FfiConverterBoolean.write(value.`firstColumn`, buf)
+            FfiConverterBoolean.write(value.`lastColumn`, buf)
+            FfiConverterBoolean.write(value.`bandedColumns`, buf)
+            FfiConverterBoolean.write(value.`repeatHeaderRow`, buf)
+            FfiConverterFloat.write(value.`colWidthPt`, buf)
+            FfiConverterOptionalFloat.write(value.`rowHeightPt`, buf)
     }
 }
 

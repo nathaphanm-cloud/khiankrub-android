@@ -6,12 +6,13 @@ use std::sync::{Arc, Mutex, OnceLock, RwLock};
 
 use serde_json::{Value, json};
 use wordcraft_doc::para::{InlineObject, Wrap};
-use wordcraft_doc::props::{Align, LineSpacing, TabAlign, TabLeader, TextDirection};
+use wordcraft_doc::props::{Align, LineSpacing, TabAlign, TabLeader, TextDirection, VAlign};
 use wordcraft_doc::section::NumFormat;
 use wordcraft_doc::{Document, PartKind, Pos, StoryRef};
 use wordcraft_engine::{Selection, Session};
 use wordcraft_engine::cmd::{
     format as cmd_format, hf as cmd_hf, insert as cmd_insert, objects as cmd_objects, page_number as cmd_page_number,
+    table_mouse as cmd_table_mouse,
 };
 use wordcraft_engine::io::{self, ExportOptions};
 use wordcraft_fonts::FontDb;
@@ -138,6 +139,60 @@ pub struct SelectedObjectInfo {
 }
 
 #[derive(Debug, Clone, uniffi::Record)]
+pub struct TableState {
+    pub in_table: bool,
+    pub row_index: u32,
+    pub col_index: u32,
+    pub row_count: u32,
+    pub col_count: u32,
+    pub selected_cells: u32,
+    pub style_id: String,
+    /// `"left"` | `"center"` | `"right"`
+    pub table_align: String,
+    /// `"top"` | `"center"` | `"bottom"`
+    pub cell_valign: String,
+    pub cell_shading_hex: Option<String>,
+    /// `"horizontal"` | `"down"` | `"up"`
+    pub text_direction: String,
+    pub header_row: bool,
+    pub total_row: bool,
+    pub banded_rows: bool,
+    pub first_column: bool,
+    pub last_column: bool,
+    pub banded_columns: bool,
+    pub repeat_header_row: bool,
+    pub col_width_pt: f32,
+    pub row_height_pt: Option<f32>,
+}
+
+impl Default for TableState {
+    fn default() -> Self {
+        Self {
+            in_table: false,
+            row_index: 0,
+            col_index: 0,
+            row_count: 0,
+            col_count: 0,
+            selected_cells: 0,
+            style_id: String::new(),
+            table_align: "left".to_string(),
+            cell_valign: "top".to_string(),
+            cell_shading_hex: None,
+            text_direction: "horizontal".to_string(),
+            header_row: false,
+            total_row: false,
+            banded_rows: false,
+            first_column: false,
+            last_column: false,
+            banded_columns: false,
+            repeat_header_row: false,
+            col_width_pt: 0.0,
+            row_height_pt: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
 pub struct EditorState {
     pub rev: u64,
     pub page_count: u32,
@@ -166,12 +221,17 @@ pub struct EditorState {
     pub is_bulleted: bool,
     pub is_numbered: bool,
     pub line_spacing: f32,
+    pub space_before_pt: f32,
+    pub space_after_pt: f32,
+    pub keep_next: bool,
+    pub page_break_before: bool,
     pub caret: Option<PageRectInfo>,
     pub selection_rects: Vec<PageRectInfo>,
     pub selected_object: Option<SelectedObjectInfo>,
     pub pages: Vec<PageSizeInfo>,
     pub ruler: RulerState,
     pub header_footer: HeaderFooterState,
+    pub table: TableState,
     pub status_message: String,
 }
 
@@ -884,7 +944,7 @@ impl Inner {
             LineSpacing::AtLeast(_) | LineSpacing::Exactly(_) => 1.0,
         };
 
-        let caret = if s.sel.is_collapsed() {
+        let caret = if s.sel.is_collapsed() && s.cell_range().is_none() {
             layout.caret_on(&s.sel.focus, s.page_hint).map(|c| PageRectInfo {
                 page: c.page as u32,
                 x: c.x,
@@ -929,15 +989,87 @@ impl Inner {
             })
         });
 
-        let selection_rects = if !s.sel.is_collapsed() && selected_object.is_none() {
+        let selection_rects = if selected_object.is_some() {
+            Vec::new()
+        } else if let Some(range) = s.cell_range() {
+            cmd_table_mouse::cell_rects(&layout, &s.doc, range)
+                .into_iter()
+                .map(|(pi, r)| PageRectInfo { page: pi as u32, x: r.x, y: r.y, width: r.w, height: r.h })
+                .collect()
+        } else if !s.sel.is_collapsed() {
             let (sa, sb) = s.sel.ordered();
-            layout
-                .selection_rects(&s.doc, &sa, &sb, s.page_hint)
+            cmd_table_mouse::selection_rects(&layout, &s.doc, &sa, &sb, s.page_hint)
                 .into_iter()
                 .map(|(pi, r)| PageRectInfo { page: pi as u32, x: r.x, y: r.y, width: r.w, height: r.h })
                 .collect()
         } else {
             Vec::new()
+        };
+
+        let table_state = if let Some((tp, r, c)) = s.sel.focus.path.cell() {
+            let story = s.sel.focus.story;
+            if let Some(t) = s.doc.table(story, &tp) {
+                let grid_col = t.grid_col(r, c);
+                let row = t.rows.get(r);
+                let cl = row.and_then(|rw| rw.cells.get(c));
+                let selected_cells = if let Some(range) = s.cell_range().filter(|cr| cr.story == story && cr.table == tp) {
+                    range.cells(t).len() as u32
+                } else {
+                    let (sa, sb) = s.sel.ordered();
+                    match (sa.path.cell(), sb.path.cell()) {
+                        (Some((ta, ra, ca)), Some((tb, rb, cb))) if ta == tb && ta == tp => {
+                            let dr = ra.abs_diff(rb) + 1;
+                            let dc = ca.abs_diff(cb) + 1;
+                            (dr * dc) as u32
+                        }
+                        _ => 1,
+                    }
+                };
+                let table_align = match t.props.align.unwrap_or(Align::Left) {
+                    Align::Center => "center",
+                    Align::Right => "right",
+                    _ => "left",
+                }
+                .to_string();
+                let cell_valign = match cl.and_then(|x| x.props.valign).unwrap_or(VAlign::Top) {
+                    VAlign::Center => "center",
+                    VAlign::Bottom => "bottom",
+                    VAlign::Top => "top",
+                }
+                .to_string();
+                let text_direction = match cl.map(|x| x.props.text_direction).unwrap_or(TextDirection::Horizontal) {
+                    TextDirection::Down => "down",
+                    TextDirection::Up => "up",
+                    TextDirection::Horizontal => "horizontal",
+                }
+                .to_string();
+                TableState {
+                    in_table: true,
+                    row_index: r as u32,
+                    col_index: grid_col as u32,
+                    row_count: t.rows.len() as u32,
+                    col_count: t.cols() as u32,
+                    selected_cells,
+                    style_id: t.props.style.clone().unwrap_or_else(|| "TableGrid".to_string()),
+                    table_align,
+                    cell_valign,
+                    cell_shading_hex: cl.and_then(|x| x.props.shading).map(|rgb| rgb.hex()),
+                    text_direction,
+                    header_row: t.props.look.header_row,
+                    total_row: t.props.look.total_row,
+                    banded_rows: t.props.look.banded_rows,
+                    first_column: t.props.look.first_column,
+                    last_column: t.props.look.last_column,
+                    banded_columns: t.props.look.banded_columns,
+                    repeat_header_row: row.is_some_and(|rw| rw.props.header),
+                    col_width_pt: t.grid.get(grid_col).copied().unwrap_or(0.0),
+                    row_height_pt: row.and_then(|rw| rw.props.height),
+                }
+            } else {
+                TableState::default()
+            }
+        } else {
+            TableState::default()
         };
 
         let editing_hf = editing_header_footer(s, &layout);
@@ -1087,7 +1219,7 @@ impl Inner {
             can_redo: s.can_redo(),
             undo_label: s.undo_label().map(str::to_string),
             redo_label: s.redo_label().map(str::to_string),
-            has_selection: !s.sel.is_collapsed(),
+            has_selection: !s.sel.is_collapsed() || s.cell_range().is_some(),
             selected_text: selected_preview,
             font_name,
             font_shown_as,
@@ -1110,12 +1242,17 @@ impl Inner {
             is_bulleted,
             is_numbered,
             line_spacing,
+            space_before_pt: resolved_para.space_before,
+            space_after_pt: resolved_para.space_after,
+            keep_next: resolved_para.keep_next,
+            page_break_before: resolved_para.page_break_before,
             caret,
             selection_rects,
             selected_object,
             pages,
             ruler,
             header_footer,
+            table: table_state,
             status_message: s.status.clone(),
         }
     }
@@ -2412,6 +2549,92 @@ mod tests {
         let st_sup = doc.run_command("format.superscript".into(), "{}".into()).unwrap();
         assert!(st_sup.superscript);
         assert!(!st_sup.subscript);
+    }
+
+    #[test]
+    fn table_insert_edit_style_merge_split_and_state_roundtrip() {
+        let doc = DocumentSession::new_thai_blank();
+        assert!(!doc.get_state().unwrap().table.in_table);
+
+        // Insert a 3x3 table and verify TableState.
+        let st = doc.run_command("insert.table".into(), json!({"rows": 3, "cols": 3}).to_string()).unwrap();
+        assert!(st.table.in_table);
+        assert_eq!(st.table.row_count, 3);
+        assert_eq!(st.table.col_count, 3);
+        assert_eq!(st.table.row_index, 0);
+        assert_eq!(st.table.col_index, 0);
+
+        // Insert row below and column right -> 4x4.
+        let st = doc.run_command("table.insertRowBelow".into(), "{}".into()).unwrap();
+        assert_eq!(st.table.row_count, 4);
+        let st = doc.run_command("table.insertColumnRight".into(), "{}".into()).unwrap();
+        assert_eq!(st.table.col_count, 4);
+
+        // Select row -> cell_rects should populate selection_rects and selected_cells == 4.
+        let st_sel = doc.run_command("table.selectRow".into(), "{}".into()).unwrap();
+        assert_eq!(st_sel.table.selected_cells, 4);
+        assert!(st_sel.has_selection);
+        assert!(!st_sel.selection_rects.is_empty(), "selecting a table row must produce cell selection rects");
+
+        // Merge selected row cells, then split back into 2 columns.
+        let st_m = doc.run_command("table.merge".into(), "{}".into()).unwrap();
+        assert!(st_m.table.in_table);
+        let st_sp = doc.run_command("table.split".into(), json!({"columns": 2}).to_string()).unwrap();
+        assert!(st_sp.table.in_table);
+
+        // Apply built-in table style, shading, alignment, borders, and repeat header row.
+        let st_style = doc
+            .run_command("table.style".into(), json!({"style": "GridTable4AccentBlue"}).to_string())
+            .unwrap();
+        assert_eq!(st_style.table.style_id, "GridTable4AccentBlue");
+
+        let st_shd = doc.run_command("table.shading".into(), json!({"color": "DBEAFE"}).to_string()).unwrap();
+        assert_eq!(st_shd.table.cell_shading_hex.as_deref(), Some("DBEAFE"));
+
+        let st_al = doc.run_command("table.cellAlign".into(), json!({"value": "center"}).to_string()).unwrap();
+        assert_eq!(st_al.table.cell_valign, "center");
+        assert_eq!(st_al.align, "center");
+
+        let st_rep = doc.run_command("table.repeatHeader".into(), json!({"value": true}).to_string()).unwrap();
+        assert!(st_rep.table.repeat_header_row);
+
+        doc.run_command("table.borders".into(), json!({"kind": "all", "width": 1.0, "scope": "table"}).to_string())
+            .unwrap();
+        doc.run_command("table.distributeColumns".into(), "{}".into()).unwrap();
+
+        // Delete table -> back outside table.
+        let st_del = doc.run_command("table.deleteTable".into(), "{}".into()).unwrap();
+        assert!(!st_del.table.in_table);
+        assert_eq!(st_del.table.row_count, 0);
+    }
+
+    #[test]
+    fn paragraph_spacing_bullets_and_indent_roundtrip() {
+        let doc = DocumentSession::new_thai_blank();
+        doc.commit_text("รายการทดสอบย่อหน้า".into()).unwrap();
+
+        let st_b = doc.run_command("para.bullets".into(), "{}".into()).unwrap();
+        assert!(st_b.is_bulleted);
+        assert!(!st_b.is_numbered);
+
+        let st_n = doc.run_command("para.numbering".into(), json!({"kind": "thaiNumbers"}).to_string()).unwrap();
+        assert!(st_n.is_numbered);
+        assert!(!st_n.is_bulleted);
+
+        let st_in = doc.run_command("para.indent".into(), "{}".into()).unwrap();
+        assert!(st_in.ruler.indent_left_pt > 0.0);
+
+        let st_sp = doc
+            .run_command("para.spacing".into(), json!({"before": 6.0, "after": 12.0}).to_string())
+            .unwrap();
+        assert!((st_sp.space_before_pt - 6.0).abs() < 0.01);
+        assert!((st_sp.space_after_pt - 12.0).abs() < 0.01);
+
+        let st_ls = doc.run_command("para.lineSpacing".into(), json!({"value": 1.5}).to_string()).unwrap();
+        assert!((st_ls.line_spacing - 1.5).abs() < 0.01);
+
+        let st_kn = doc.run_command("para.keepNext".into(), json!({"value": true}).to_string()).unwrap();
+        assert!(st_kn.keep_next);
     }
 }
 

@@ -76,6 +76,37 @@ pub fn table_style_id(s: &Session, name: &str) -> Option<String> {
         .map(|x| x.id.clone())
 }
 
+/// Like [`table_style_id`], but if `name` matches a built-in WordCraft table style that isn't
+/// present in an opened document's stylesheet yet, imports it (and its `based_on` parent chain)
+/// into `s.doc.styles` so applying or inserting a styled table always works on external `.docx` files.
+pub fn ensure_table_style_id(s: &mut Session, name: &str) -> Option<String> {
+    if let Some(id) = table_style_id(s, name) {
+        return Some(id);
+    }
+    let builtin = wordcraft_doc::StyleSheet::builtin();
+    let found = builtin
+        .styles
+        .iter()
+        .find(|x| x.kind == StyleKind::Table && x.id == name)
+        .or_else(|| builtin.styles.iter().find(|x| x.kind == StyleKind::Table && x.name.eq_ignore_ascii_case(name)))?;
+    // Import any missing `based_on` parents first (e.g. `TableNormal` / `TableGrid`).
+    let mut chain: Vec<&Style> = Vec::new();
+    let mut cur = Some(found);
+    while let Some(st) = cur {
+        if chain.iter().any(|x| x.id == st.id) {
+            break;
+        }
+        chain.push(st);
+        cur = st.based_on.as_deref().and_then(|parent| builtin.get(parent));
+    }
+    for st in chain.into_iter().rev() {
+        if s.doc.styles.get(&st.id).is_none() {
+            s.doc.styles.upsert(st.clone());
+        }
+    }
+    Some(found.id.clone())
+}
+
 /// The style of the table at the caret.
 fn current_table_style(s: &Session) -> Option<String> {
     let (tp, _, _) = s.sel.focus.path.cell()?;

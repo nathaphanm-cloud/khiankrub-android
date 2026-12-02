@@ -58,8 +58,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.FormatAlignLeft
 import androidx.compose.material.icons.automirrored.filled.FormatAlignRight
-import androidx.compose.material.icons.automirrored.filled.FormatIndentDecrease
-import androidx.compose.material.icons.automirrored.filled.FormatIndentIncrease
 import androidx.compose.material.icons.automirrored.filled.FormatListBulleted
 import androidx.compose.material.icons.automirrored.filled.KeyboardTab
 import androidx.compose.material.icons.automirrored.filled.Redo
@@ -79,7 +77,6 @@ import androidx.compose.material.icons.filled.FormatAlignJustify
 import androidx.compose.material.icons.filled.FormatBold
 import androidx.compose.material.icons.filled.FormatColorText
 import androidx.compose.material.icons.filled.FormatItalic
-import androidx.compose.material.icons.filled.FormatLineSpacing
 import androidx.compose.material.icons.filled.FormatListNumbered
 import androidx.compose.material.icons.filled.FormatStrikethrough
 import androidx.compose.material.icons.filled.FormatUnderlined
@@ -102,6 +99,7 @@ import androidx.compose.material.icons.filled.SelectAll
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Straighten
 import androidx.compose.material.icons.filled.Style
+import androidx.compose.material.icons.filled.TableChart
 import androidx.compose.material.icons.filled.Tag
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.Visibility
@@ -384,9 +382,8 @@ private enum class ActiveSheet {
     TEXT_COLOR,
     HIGHLIGHT,
     FONT_STYLE_HUB,
-    ALIGNMENT,
-    LINE_SPACING,
-    NUMBERING,
+    PARAGRAPH_HUB,
+    TABLE_HUB,
     TABS,
     HEADER_FOOTER,
     OBJECT_SIZE,
@@ -1237,6 +1234,22 @@ fun DocumentEditorScreen(
                                         },
                                     )
                                     DropdownMenuItem(
+                                        text = { Text("ย่อหน้า รายการ และระยะห่าง…") },
+                                        leadingIcon = { Icon(Icons.AutoMirrored.Filled.FormatListBulleted, contentDescription = null) },
+                                        onClick = {
+                                            showOverflowMenu = false
+                                            openSheetFast(ActiveSheet.PARAGRAPH_HUB)
+                                        },
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text(if (state.table.inTable) "เครื่องมือตาราง…" else "แทรกตาราง…") },
+                                        leadingIcon = { Icon(Icons.Default.TableChart, contentDescription = null) },
+                                        onClick = {
+                                            showOverflowMenu = false
+                                            openSheetFast(ActiveSheet.TABLE_HUB)
+                                        },
+                                    )
+                                    DropdownMenuItem(
                                         text = { Text("หัวกระดาษ / ท้ายกระดาษ / เลขหน้า…") },
                                         leadingIcon = { Icon(Icons.Default.Tag, contentDescription = null) },
                                         onClick = {
@@ -1367,12 +1380,14 @@ fun DocumentEditorScreen(
                             align = effAlign,
                             isBulleted = state.isBulleted,
                             isNumbered = state.isNumbered,
+                            inTable = state.table.inTable,
+                            tableRows = state.table.rowCount.toInt(),
+                            tableCols = state.table.colCount.toInt(),
                             userZoom = userZoom,
                             externalKeyboardMode = externalKeyboardMode,
                             showRuler = showRuler,
                             onToggleRuler = { setShowRulerPersisted(!showRuler) },
                             onInsertTab = { runCmd("text.tab", messageOnError = false) },
-                            onOpenTabsSheet = { openSheetFast(ActiveSheet.TABS) },
                             onZoomOut = { userZoom = (userZoom - 0.15f).coerceIn(0.6f, 3.5f) },
                             onZoomReset = { userZoom = 1.0f },
                             onZoomIn = { userZoom = (userZoom + 0.15f).coerceIn(0.6f, 3.5f) },
@@ -1422,16 +1437,8 @@ fun DocumentEditorScreen(
                             },
                             onOpenColorSheet = { openSheetFast(ActiveSheet.TEXT_COLOR) },
                             onOpenHighlightSheet = { openSheetFast(ActiveSheet.HIGHLIGHT) },
-                            onOpenAlignSheet = { openSheetFast(ActiveSheet.ALIGNMENT) },
-                            onToggleThaiDistribute = {
-                                updateOptimisticFmt { it.copy(align = "thaiDistribute") }
-                                runCmd("para.thaiDistribute")
-                            },
-                            onToggleBullets = { runCmd("para.bullets") },
-                            onOpenNumberingSheet = { openSheetFast(ActiveSheet.NUMBERING) },
-                            onIndent = { runCmd("para.indent") },
-                            onOutdent = { runCmd("para.outdent") },
-                            onOpenLineSpacingSheet = { openSheetFast(ActiveSheet.LINE_SPACING) },
+                            onOpenParagraphHub = { openSheetFast(ActiveSheet.PARAGRAPH_HUB) },
+                            onOpenTableHub = { openSheetFast(ActiveSheet.TABLE_HUB) },
                             onInsertPicture = { flushThenRun(onPickPicture) },
                             onPageBreak = { runCmd("text.pageBreak") },
                             onToggleThaiDigits = { runCmd("format.thaiDigits") },
@@ -2621,31 +2628,166 @@ fun DocumentEditorScreen(
                                 },
                                 onClose = { activeSheet = ActiveSheet.NONE },
                             )
-                            ActiveSheet.ALIGNMENT -> AlignmentPickerSheet(
-                                currentAlign = effAlign,
-                                onSelect = { alignKey, cmd ->
-                                    updateOptimisticFmt { it.copy(align = alignKey) }
-                                    activeSheet = ActiveSheet.NONE
-                                    runCmd(cmd)
+                            ActiveSheet.PARAGRAPH_HUB -> ParagraphToolsSheet(
+                                align = effAlign,
+                                isBulleted = state.isBulleted,
+                                isNumbered = state.isNumbered,
+                                lineSpacing = effSpacing,
+                                spaceBeforePt = state.spaceBeforePt,
+                                spaceAfterPt = state.spaceAfterPt,
+                                keepNext = state.keepNext,
+                                pageBreakBefore = state.pageBreakBefore,
+                                onToggleBullets = { runCmd("para.bullets") },
+                                onSelectBulletKind = { kind ->
+                                    runCmd("para.bullets", JSONObject().put("kind", kind))
                                 },
-                            )
-                            ActiveSheet.LINE_SPACING -> LineSpacingPickerSheet(
-                                currentSpacing = effSpacing,
-                                onSelect = { spacingVal, cmd ->
-                                    updateOptimisticFmt { it.copy(lineSpacing = spacingVal) }
-                                    activeSheet = ActiveSheet.NONE
-                                    runCmd(cmd)
-                                },
-                            )
-                            ActiveSheet.NUMBERING -> NumberingPickerSheet(
-                                onSelect = { kind ->
-                                    activeSheet = ActiveSheet.NONE
+                                onSelectNumberingKind = { kind ->
                                     runCmd("para.numbering", JSONObject().put("kind", kind))
                                 },
-                                onTurnOff = {
-                                    activeSheet = ActiveSheet.NONE
-                                    runCmd("para.numbering", JSONObject().put("off", true))
+                                onSelectMultilevelKind = { kind ->
+                                    runCmd("para.multilevel", JSONObject().put("kind", kind))
                                 },
+                                onTurnOffList = {
+                                    if (state.isBulleted) {
+                                        runCmd("para.bullets", JSONObject().put("off", true))
+                                    } else {
+                                        runCmd("para.numbering", JSONObject().put("off", true))
+                                    }
+                                },
+                                onRestartNumbering = { runCmd("para.restartNumbering") },
+                                onContinueNumbering = { runCmd("para.continueNumbering") },
+                                onIndent = { runCmd("para.indent") },
+                                onOutdent = { runCmd("para.outdent") },
+                                onApplyIndentPreset = { leftPt, rightPt, firstLinePt ->
+                                    runCmd(
+                                        "para.indents",
+                                        JSONObject()
+                                            .put("left", leftPt.toDouble())
+                                            .put("right", rightPt.toDouble())
+                                            .put("firstLine", firstLinePt.toDouble()),
+                                    )
+                                },
+                                onOpenTabsSheet = { activeSheet = ActiveSheet.TABS },
+                                onSelectAlign = { alignKey, cmd ->
+                                    updateOptimisticFmt { it.copy(align = alignKey) }
+                                    runCmd(cmd)
+                                },
+                                onSelectLineSpacing = { spacingVal ->
+                                    updateOptimisticFmt { it.copy(lineSpacing = spacingVal) }
+                                    runCmd("para.lineSpacing", JSONObject().put("value", spacingVal.toDouble()))
+                                },
+                                onSetSpaceBefore = { pt ->
+                                    runCmd("para.spacing", JSONObject().put("before", pt.toDouble()))
+                                },
+                                onSetSpaceAfter = { pt ->
+                                    runCmd("para.spacing", JSONObject().put("after", pt.toDouble()))
+                                },
+                                onToggleKeepNext = { on ->
+                                    runCmd("para.keepNext", JSONObject().put("value", on))
+                                },
+                                onTogglePageBreakBefore = { on ->
+                                    runCmd("para.pageBreakBefore", JSONObject().put("value", on))
+                                },
+                                onResetParagraph = { runCmd("para.reset") },
+                                onFixThaiWordCompat = {
+                                    runCmd("para.fixThaiWordCompat")
+                                    scope.launch {
+                                        snackbarHostState.showSnackbar("ปรับจัดแนวกระจายไทยและภาษาไทยสำหรับ MS Word แล้ว (กดเลิกทำได้)")
+                                    }
+                                },
+                                onClose = { activeSheet = ActiveSheet.NONE },
+                            )
+                            ActiveSheet.TABLE_HUB -> TableToolsSheet(
+                                table = state.table,
+                                paraAlign = effAlign,
+                                hasSelection = state.hasSelection,
+                                useCm = rulerUseCm,
+                                onInsertTable = { rows, cols, styleId ->
+                                    activeSheet = ActiveSheet.NONE
+                                    runCmd(
+                                        "insert.table",
+                                        JSONObject()
+                                            .put("rows", rows)
+                                            .put("cols", cols)
+                                            .put("style", styleId),
+                                    )
+                                },
+                                onInsertQuickTable = { kind ->
+                                    activeSheet = ActiveSheet.NONE
+                                    runCmd("table.quick", JSONObject().put("kind", kind))
+                                },
+                                onConvertTextToTable = { sep ->
+                                    activeSheet = ActiveSheet.NONE
+                                    runCmd("table.fromText", JSONObject().put("separator", sep))
+                                },
+                                onInsertRowAbove = { runCmd("table.insertRowAbove") },
+                                onInsertRowBelow = { runCmd("table.insertRowBelow") },
+                                onInsertColLeft = { runCmd("table.insertColumnLeft") },
+                                onInsertColRight = { runCmd("table.insertColumnRight") },
+                                onDeleteRow = { runCmd("table.deleteRow") },
+                                onDeleteCol = { runCmd("table.deleteColumn") },
+                                onDeleteTable = {
+                                    activeSheet = ActiveSheet.NONE
+                                    runCmd("table.deleteTable")
+                                },
+                                onSelectCell = { runCmd("table.selectCell") },
+                                onSelectRow = { runCmd("table.selectRow") },
+                                onSelectCol = { runCmd("table.selectColumn") },
+                                onSelectTable = { runCmd("table.selectTable") },
+                                onMergeCells = { runCmd("table.merge") },
+                                onSplitCell = { cols ->
+                                    runCmd("table.split", JSONObject().put("columns", cols))
+                                },
+                                onSplitTable = { runCmd("table.splitTable") },
+                                onCellAlign = { value ->
+                                    runCmd("table.cellAlign", JSONObject().put("value", value))
+                                },
+                                onTextDirection = { value ->
+                                    runCmd("table.textDirection", JSONObject().put("value", value))
+                                },
+                                onTableAlign = { alignVal ->
+                                    runCmd("table.properties", JSONObject().put("align", alignVal))
+                                },
+                                onAutoFit = { mode ->
+                                    runCmd("table.autofit", JSONObject().put("mode", mode))
+                                },
+                                onDistributeCols = { runCmd("table.distributeColumns") },
+                                onDistributeRows = { runCmd("table.distributeRows") },
+                                onSetColumnWidthPt = { widthPt ->
+                                    runCmd("table.columnWidth", JSONObject().put("width", widthPt.toDouble()))
+                                },
+                                onToggleRepeatHeader = { on ->
+                                    runCmd("table.repeatHeader", JSONObject().put("value", on))
+                                },
+                                onSortTable = { desc ->
+                                    runCmd("table.sort", JSONObject().put("descending", desc).put("header", state.table.headerRow))
+                                },
+                                onConvertTableToText = {
+                                    activeSheet = ActiveSheet.NONE
+                                    runCmd("table.toText", JSONObject().put("separator", "tab"))
+                                },
+                                onApplyTableStyle = { styleId ->
+                                    runCmd("table.style", JSONObject().put("style", styleId))
+                                },
+                                onToggleLookOption = { key, value ->
+                                    runCmd("table.look", JSONObject().put(key, value))
+                                },
+                                onSetCellShading = { hexOrNull ->
+                                    val params = JSONObject()
+                                    if (hexOrNull == null) params.put("color", JSONObject.NULL)
+                                    else params.put("color", hexOrNull)
+                                    runCmd("table.shading", params)
+                                },
+                                onApplyBorders = { kind, widthPt, scopeMode ->
+                                    runCmd(
+                                        "table.borders",
+                                        JSONObject()
+                                            .put("kind", kind)
+                                            .put("width", widthPt.toDouble())
+                                            .put("scope", scopeMode),
+                                    )
+                                },
+                                onClose = { activeSheet = ActiveSheet.NONE },
                             )
                             ActiveSheet.TABS -> TabsSettingsSheet(
                                 ruler = state.ruler,
@@ -3039,12 +3181,14 @@ private fun FormattingBottomBar(
     align: String,
     isBulleted: Boolean,
     isNumbered: Boolean,
+    inTable: Boolean,
+    tableRows: Int,
+    tableCols: Int,
     userZoom: Float,
     externalKeyboardMode: Boolean,
     showRuler: Boolean,
     onToggleRuler: () -> Unit,
     onInsertTab: () -> Unit,
-    onOpenTabsSheet: () -> Unit,
     onZoomOut: () -> Unit,
     onZoomReset: () -> Unit,
     onZoomIn: () -> Unit,
@@ -3059,13 +3203,8 @@ private fun FormattingBottomBar(
     onToggleStrike: () -> Unit,
     onOpenColorSheet: () -> Unit,
     onOpenHighlightSheet: () -> Unit,
-    onOpenAlignSheet: () -> Unit,
-    onToggleThaiDistribute: () -> Unit,
-    onToggleBullets: () -> Unit,
-    onOpenNumberingSheet: () -> Unit,
-    onIndent: () -> Unit,
-    onOutdent: () -> Unit,
-    onOpenLineSpacingSheet: () -> Unit,
+    onOpenParagraphHub: () -> Unit,
+    onOpenTableHub: () -> Unit,
     onInsertPicture: () -> Unit,
     onPageBreak: () -> Unit,
     onToggleThaiDigits: () -> Unit,
@@ -3221,37 +3360,83 @@ private fun FormattingBottomBar(
             onClick = onOpenHighlightSheet,
         )
 
+        // Consolidated Paragraph Hub (Bullets, Numbering, Indent/Outdent, Alignment, Line & Para Spacing)
+        val paraActive = isBulleted || isNumbered
+        val paraIcon = when {
+            isBulleted -> Icons.AutoMirrored.Filled.FormatListBulleted
+            isNumbered -> Icons.Default.FormatListNumbered
+            align == "center" -> Icons.Default.FormatAlignCenter
+            align == "right" -> Icons.AutoMirrored.Filled.FormatAlignRight
+            align == "justify" || align == "distribute" || align == "thaiDistribute" -> Icons.Default.FormatAlignJustify
+            else -> Icons.AutoMirrored.Filled.FormatAlignLeft
+        }
+        val paraLabel = when {
+            isBulleted -> "หัวข้อ"
+            isNumbered -> "ลำดับ"
+            else -> "ย่อหน้า"
+        }
         Surface(
             shape = RoundedCornerShape(8.dp),
-            color = if (align == "thaiDistribute") KhianKrubColors.BandGold.copy(alpha = 0.25f) else MaterialTheme.colorScheme.surfaceVariant,
+            color = when {
+                paraActive -> KhianKrubColors.BandNavy
+                align == "thaiDistribute" -> KhianKrubColors.BandGold.copy(alpha = 0.22f)
+                else -> MaterialTheme.colorScheme.surfaceVariant
+            },
             modifier = Modifier
                 .height(36.dp)
-                .clickable(onClick = onToggleThaiDistribute),
+                .clickable(onClick = onOpenParagraphHub),
         ) {
-            Box(modifier = Modifier.padding(horizontal = 10.dp), contentAlignment = Alignment.Center) {
+            Row(
+                modifier = Modifier.padding(horizontal = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Icon(
+                    imageVector = paraIcon,
+                    contentDescription = "ย่อหน้า รายการ การเยื้อง และระยะห่าง",
+                    tint = if (paraActive) KhianKrubColors.BandGold else MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(16.dp),
+                )
                 Text(
-                    text = "กระจายไทย",
+                    text = paraLabel,
                     style = MaterialTheme.typography.labelMedium,
-                    fontWeight = if (align == "thaiDistribute") FontWeight.Bold else FontWeight.Normal,
-                    color = if (align == "thaiDistribute") MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                    fontWeight = if (paraActive || align == "thaiDistribute") FontWeight.Bold else FontWeight.Medium,
+                    color = if (paraActive) Color.White else MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
                 )
             }
         }
 
-        val alignIcon = when (align) {
-            "center" -> Icons.Default.FormatAlignCenter
-            "right" -> Icons.AutoMirrored.Filled.FormatAlignRight
-            "justify", "distribute", "thaiDistribute" -> Icons.Default.FormatAlignJustify
-            else -> Icons.AutoMirrored.Filled.FormatAlignLeft
+        // Unified Table Tools Hub (Insert grid outside table; full Table Layout & Design inside table)
+        Surface(
+            shape = RoundedCornerShape(8.dp),
+            color = if (inTable) KhianKrubColors.BandNavy else MaterialTheme.colorScheme.surfaceVariant,
+            modifier = Modifier
+                .height(36.dp)
+                .clickable(onClick = onOpenTableHub),
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Default.TableChart,
+                    contentDescription = if (inTable) "เครื่องมือตาราง" else "แทรกตาราง",
+                    tint = if (inTable) KhianKrubColors.BandGold else MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(16.dp),
+                )
+                Text(
+                    text = if (inTable && tableRows > 0 && tableCols > 0) "ตาราง ${tableRows}×${tableCols}" else "ตาราง",
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = if (inTable) FontWeight.Bold else FontWeight.Medium,
+                    color = if (inTable) Color.White else MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                )
+            }
         }
-        FmtIconBtn(alignIcon, "การจัดแนว", false, onOpenAlignSheet)
-        FmtIconBtn(Icons.AutoMirrored.Filled.FormatListBulleted, "หัวข้อย่อย", isBulleted, onToggleBullets)
-        FmtIconBtn(Icons.Default.FormatListNumbered, "เลขลำดับ", isNumbered, onOpenNumberingSheet)
+
         FmtIconBtn(Icons.AutoMirrored.Filled.KeyboardTab, "แทรกแท็บ (Tab)", false, onInsertTab)
-        FmtIconBtn(Icons.Default.Tune, "ตั้งค่าแท็บและระยะเยื้อง", false, onOpenTabsSheet)
-        FmtIconBtn(Icons.AutoMirrored.Filled.FormatIndentIncrease, "เพิ่มการเยื้อง", false, onIndent)
-        FmtIconBtn(Icons.AutoMirrored.Filled.FormatIndentDecrease, "ลดการเยื้อง", false, onOutdent)
-        FmtIconBtn(Icons.Default.FormatLineSpacing, "ระยะห่างบรรทัด", false, onOpenLineSpacingSheet)
 
         Surface(
             shape = RoundedCornerShape(8.dp),
@@ -3473,94 +3658,6 @@ private fun FontSizePickerSheet(currentSize: Float, onSelect: (Float) -> Unit) {
                     if (selected) Text("✓", color = accent, fontWeight = FontWeight.Bold)
                 }
             }
-        }
-    }
-}
-
-@Composable
-private fun AlignmentPickerSheet(currentAlign: String, onSelect: (alignKey: String, cmd: String) -> Unit) {
-    val options = listOf(
-        Triple("left", "จัดชิดซ้าย", "para.alignLeft"),
-        Triple("center", "จัดกึ่งกลาง", "para.alignCenter"),
-        Triple("right", "จัดชิดขวา", "para.alignRight"),
-        Triple("justify", "จัดชิดขอบ (Justify)", "para.justify"),
-        Triple("thaiDistribute", "กระจายแบบไทย (Thai Distributed)", "para.thaiDistribute"),
-    )
-    val accent = MaterialTheme.colorScheme.primary
-    Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
-        Text("การจัดแนวย่อหน้า", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-        Spacer(Modifier.height(8.dp))
-        for ((key, label, cmd) in options) {
-            val selected = currentAlign == key
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(8.dp))
-                    .background(if (selected) accent.copy(alpha = 0.14f) else Color.Transparent)
-                    .clickable { onSelect(key, cmd) }
-                    .padding(vertical = 11.dp, horizontal = 10.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-            ) {
-                Text(label, fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal)
-                if (selected) Text("✓", color = accent, fontWeight = FontWeight.Bold)
-            }
-        }
-    }
-}
-
-@Composable
-private fun LineSpacingPickerSheet(currentSpacing: Float, onSelect: (spacingVal: Float, cmd: String) -> Unit) {
-    val items = listOf(
-        Triple(1.0f, "1.0 เท่า (เดี่ยว)", "para.single"),
-        Triple(1.5f, "1.5 เท่า", "para.oneAndHalf"),
-        Triple(2.0f, "2.0 เท่า (คู่)", "para.double"),
-    )
-    val accent = MaterialTheme.colorScheme.primary
-    Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
-        Text("ระยะห่างบรรทัด", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-        Spacer(Modifier.height(8.dp))
-        for ((valF, label, cmd) in items) {
-            val active = abs(currentSpacing - valF) < 0.05f
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(8.dp))
-                    .background(if (active) accent.copy(alpha = 0.14f) else Color.Transparent)
-                    .clickable { onSelect(valF, cmd) }
-                    .padding(vertical = 11.dp, horizontal = 10.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-            ) {
-                Text(label, fontWeight = if (active) FontWeight.Bold else FontWeight.Normal)
-                if (active) Text("✓", color = accent, fontWeight = FontWeight.Bold)
-            }
-        }
-    }
-}
-
-@Composable
-private fun NumberingPickerSheet(onSelect: (String) -> Unit, onTurnOff: () -> Unit) {
-    val items = listOf(
-        "numbered" to "ตัวเลขสากล (1. 2. 3.)",
-        "thaiNumbers" to "ตัวเลขไทย (๑. ๒. ๓.)",
-        "thaiLetters" to "พยัญชนะไทย (ก. ข. ค.)",
-        "thaiCounting" to "คำนับไทย (หนึ่ง สอง สาม)",
-        "lowerLetter" to "ตัวอักษรอังกฤษ (a) b) c))",
-    )
-    Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
-        Text("ลำดับเลข", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-        Spacer(Modifier.height(8.dp))
-        for ((kind, label) in items) {
-            Text(
-                text = label,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(8.dp))
-                    .clickable { onSelect(kind) }
-                    .padding(vertical = 11.dp, horizontal = 10.dp),
-            )
-        }
-        TextButton(onClick = onTurnOff) {
-            Text("ปิดลำดับเลข", color = MaterialTheme.colorScheme.error)
         }
     }
 }

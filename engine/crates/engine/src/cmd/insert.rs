@@ -177,8 +177,12 @@ fn table(s: &mut Session, v: &Value) -> CmdResult {
     let width = s.doc.sections().first().map(|(_, sp)| sp.text_width()).unwrap_or(468.0);
     let mut t = Table::new(rows, cols, width);
     if let Some(st) = p::str(v, "style") {
-        let id = s.doc.styles.find(st).map(|x| x.id.clone()).ok_or_else(|| CmdError::Params(format!("no table style `{st}`")))?;
+        let id = super::table_style::ensure_table_style_id(s, st)
+            .or_else(|| s.doc.styles.find(st).map(|x| x.id.clone()))
+            .ok_or_else(|| CmdError::Params(format!("no table style `{st}`")))?;
         t.props.style = Some(id);
+    } else {
+        let _ = super::table_style::ensure_table_style_id(s, "TableGrid");
     }
     let story = s.sel.focus.story;
     let path = insert_block_at_caret(s, Block::Table(t))?;
