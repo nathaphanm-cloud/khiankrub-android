@@ -8,13 +8,15 @@ use serde_json::{Value, json};
 use wordcraft_doc::para::{InlineObject, Wrap};
 use wordcraft_doc::props::{Align, LineSpacing, TabAlign, TabLeader, TextDirection};
 use wordcraft_doc::section::NumFormat;
-use wordcraft_doc::{Document, Pos, StoryRef};
+use wordcraft_doc::{Document, PartKind, Pos, StoryRef};
 use wordcraft_engine::{Selection, Session};
-use wordcraft_engine::cmd::{format as cmd_format, insert as cmd_insert, objects as cmd_objects};
+use wordcraft_engine::cmd::{
+    format as cmd_format, hf as cmd_hf, insert as cmd_insert, objects as cmd_objects, page_number as cmd_page_number,
+};
 use wordcraft_engine::io::{self, ExportOptions};
 use wordcraft_fonts::FontDb;
 use wordcraft_geom::Region;
-use wordcraft_layout::{DocLayout, Page, Placed};
+use wordcraft_layout::{DocLayout, HfSlot, Page, Placed};
 use wordcraft_render::{MAX_SIDE, RenderOptions, render_page, render_page_band};
 
 uniffi::setup_scaffolding!();
@@ -53,6 +55,36 @@ pub struct PageSizeInfo {
     pub height_pt: f32,
     pub body_x_pt: f32,
     pub body_w_pt: f32,
+    pub body_y_pt: f32,
+    pub body_h_pt: f32,
+    pub hf_turned: bool,
+    pub header_label: Option<String>,
+    pub footer_label: Option<String>,
+    pub header_same_as_prev: bool,
+    pub footer_same_as_prev: bool,
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct HeaderFooterState {
+    pub editing: bool,
+    pub is_header: bool,
+    pub page_index: u32,
+    pub section: u32,
+    pub sections: u32,
+    /// `"default"` | `"first"` | `"even"`
+    pub slot: String,
+    pub linked: bool,
+    pub can_link: bool,
+    pub different_first: bool,
+    pub different_odd_even: bool,
+    pub show_document_text: bool,
+    pub header_from_top_pt: f32,
+    pub footer_from_bottom_pt: f32,
+    /// OOXML `ST_NumberFormat` (e.g. `"decimal"`, `"thaiNumbers"`, `"thaiLetters"`, `"lowerRoman"`, `"upperRoman"`).
+    pub page_number_format: String,
+    pub page_number_start: Option<u32>,
+    /// `"shown"` | `"hidden"` | `"none"` on the active page.
+    pub page_number_state: String,
 }
 
 #[derive(Debug, Clone, uniffi::Record)]
@@ -134,6 +166,7 @@ pub struct EditorState {
     pub selected_object: Option<SelectedObjectInfo>,
     pub pages: Vec<PageSizeInfo>,
     pub ruler: RulerState,
+    pub header_footer: HeaderFooterState,
     pub status_message: String,
 }
 
@@ -263,7 +296,6 @@ fn placed_same(a: &Placed, b: &Placed) -> bool {
 fn placed_y_span(it: &Placed, page_h: f32) -> (f32, f32) {
     match it {
         Placed::Lines {
-            story: StoryRef::Body,
             y,
             para,
             l0,
@@ -313,6 +345,76 @@ fn diff_placed_slice(old: &[Placed], new: &[Placed], page_h: f32) -> Option<(f32
     } else {
         Some((0.0, page_h))
     }
+}
+
+fn part_kind(s: &Session, story: StoryRef) -> Option<PartKind> {
+    let StoryRef::Part(id) = story else { return None };
+    s.doc.parts.get(&id).map(|p| p.kind)
+}
+
+fn text_box_host(s: &Session, layout: &DocLayout) -> Option<StoryRef> {
+    match s.sel.focus.story {
+        StoryRef::Part(id) if part_kind(s, StoryRef::Part(id)) == Some(PartKind::TextBox) => {
+            layout.text_box(id, s.page_hint).map(|o| o.story)
+        }
+        _ => None,
+    }
+}
+
+fn editing_header_footer(s: &Session, layout: &DocLayout) -> bool {
+    let story = text_box_host(s, layout).unwrap_or(s.sel.focus.story);
+    matches!(part_kind(s, story), Some(PartKind::Header | PartKind::Footer))
+}
+
+fn make_render_options(s: &Session, layout: &DocLayout, dark_page: bool) -> RenderOptions {
+    let in_hf = editing_header_footer(s, layout);
+    let mut opts = RenderOptions { dark: dark_page, ..RenderOptions::default() };
+    opts.display.dim_body = in_hf;
+    opts.display.dim_header = !in_hf;
+    opts.display.hide_body = in_hf && !s.view.hf_document_text;
+    opts
+}
+
+/// True when `(x, y)` hits non-empty rendered content (text, page number field, frame, table cell,
+/// or picture) inside `page`'s header or footer, with a touch-friendly 16 pt margin.
+fn hf_content_hit(page: &Page, x: f32, y: f32, is_header: bool) -> bool {
+    let items = if is_header { &page.header } else { &page.footer };
+    let pad = 16.0;
+    for it in items {
+        match it {
+            Placed::Lines { x: lx, y: ly, para, l0, l1, .. } => {
+                let base_top = para.lines.get(*l0).map(|l| l.top).unwrap_or(0.0);
+                for li in *l0..(*l1).min(para.lines.len()) {
+                    let line = &para.lines[li];
+                    if line.c1 <= line.c0 || line.xs.len() < 2 {
+                        continue;
+                    }
+                    let (mut min_x, mut max_x) = (f32::INFINITY, f32::NEG_INFINITY);
+                    for &vx in &line.xs {
+                        min_x = min_x.min(vx);
+                        max_x = max_x.max(vx);
+                    }
+                    if !min_x.is_finite() || max_x - min_x <= 0.5 {
+                        continue;
+                    }
+                    let top = *ly + line.top - base_top;
+                    let bot = top + line.height.max(12.0);
+                    let left = *lx + min_x;
+                    let right = *lx + max_x;
+                    if x >= left - pad && x <= right + pad && y >= top - pad && y <= bot + pad {
+                        return true;
+                    }
+                }
+            }
+            Placed::Object { rect, .. } | Placed::Image { rect, .. } | Placed::Cell { rect, .. } => {
+                if x >= rect.x - pad && x <= rect.x + rect.w + pad && y >= rect.y - pad && y <= rect.y + rect.h + pad {
+                    return true;
+                }
+            }
+            _ => {}
+        }
+    }
+    false
 }
 
 fn diff_page_y_band(old_page: &Page, new_page: &Page, track_changes: bool) -> Option<(f32, f32)> {
@@ -552,35 +654,113 @@ impl Inner {
         }
     }
 
+    fn enter_hf_at(&mut self, pi: usize, x_pt: f32, y_pt: f32, is_header: bool) -> bool {
+        let cmd = if is_header { "insert.editHeader" } else { "insert.editFooter" };
+        if self.session.run(cmd, &json!({ "page": pi })).is_err() {
+            return false;
+        }
+        let layout = self.session.layout();
+        let target = layout
+            .header_footer_text_box_at(pi, x_pt, y_pt)
+            .map(StoryRef::Part)
+            .unwrap_or(self.session.sel.focus.story);
+        if let Some(pos) = layout.hit(pi, x_pt, y_pt, target) {
+            self.session.page_hint = pi;
+            self.session.goal_x = None;
+            self.session.close_typing();
+            self.session.sel = Selection::caret(pos);
+            self.session.clamp_selection();
+        }
+        true
+    }
+
     fn apply_tap(&mut self, page_index: u32, x_pt: f32, y_pt: f32, extend_selection: bool) {
         self.composing_chars = 0;
         self.handle_drag_pivot = None;
         let pi = page_index as usize;
         let layout = self.session.layout();
 
-        // Check if the tap landed on a picture, shape, chart, or text-box border first.
-        if !extend_selection {
-            let active_story = match self.session.sel.focus.story {
-                StoryRef::Part(id)
-                    if self
-                        .session
-                        .doc
-                        .parts
-                        .get(&id)
-                        .is_some_and(|p| matches!(p.kind, wordcraft_doc::PartKind::Header | wordcraft_doc::PartKind::Footer)) =>
-                {
-                    StoryRef::Part(id)
-                }
-                _ => StoryRef::Body,
-            };
-            if let Some(hit) = layout.object_at_in(pi, x_pt, y_pt, 8.0, active_story) {
-                let pos = hit.pos();
-                let end = Pos { off: pos.off + wordcraft_doc::para::OBJ.len_utf8(), ..pos.clone() };
+        // Shift+click or mouse drag-extend stays inside the anchor's story (body, header, footer, or text box).
+        if extend_selection {
+            let anchor_story = self.session.sel.anchor.story;
+            if let Some(pos) = layout.hit(pi, x_pt, y_pt, anchor_story) {
                 self.session.page_hint = pi;
                 self.session.goal_x = None;
                 self.session.close_typing();
-                self.session.sel = Selection { anchor: pos, focus: end };
+                self.session.sel.focus = pos;
                 self.session.clamp_selection();
+            }
+            return;
+        }
+
+        let in_hf = editing_header_footer(&self.session, &layout);
+        let hf_host = text_box_host(&self.session, &layout).unwrap_or(self.session.sel.focus.story);
+        let active_obj_story = if in_hf { hf_host } else { StoryRef::Body };
+
+        // Check if the tap landed on a picture, shape, chart, or text-box border first.
+        if let Some(hit) = layout.object_at_in(pi, x_pt, y_pt, 8.0, active_obj_story) {
+            let pos = hit.pos();
+            let end = Pos { off: pos.off + wordcraft_doc::para::OBJ.len_utf8(), ..pos.clone() };
+            self.session.page_hint = pi;
+            self.session.goal_x = None;
+            self.session.close_typing();
+            self.session.sel = Selection { anchor: pos, focus: end };
+            self.session.clamp_selection();
+            return;
+        }
+
+        let hf_zone = layout.header_footer_zone(pi, x_pt, y_pt);
+
+        // While editing a header or footer:
+        // - tapping another page's header/footer or switching Header <-> Footer activates that header/footer;
+        // - tapping inside the current header/footer (or a text box in it) moves the caret cleanly inside it;
+        // - single-tapping the dimmed body stays in HF mode (double-tap body or tap "Close" exits HF).
+        if in_hf {
+            if let Some((_, want_header)) = hf_zone {
+                let shown = layout
+                    .pages
+                    .get(pi)
+                    .and_then(|p| if want_header { p.header_story } else { p.footer_story })
+                    .map(StoryRef::Part);
+                if pi != self.session.page_hint || shown != Some(hf_host) {
+                    let _ = self.enter_hf_at(pi, x_pt, y_pt, want_header);
+                    return;
+                }
+                let target = layout
+                    .header_footer_text_box_at(pi, x_pt, y_pt)
+                    .map(StoryRef::Part)
+                    .unwrap_or(hf_host);
+                if let Some(pos) = layout.hit(pi, x_pt, y_pt, target) {
+                    self.session.page_hint = pi;
+                    self.session.goal_x = None;
+                    self.session.close_typing();
+                    self.session.sel = Selection::caret(pos);
+                    self.session.clamp_selection();
+                }
+                return;
+            }
+            if let Some(tb) = layout.header_footer_text_box_at(pi, x_pt, y_pt) {
+                if let Some(pos) = layout.hit(pi, x_pt, y_pt, StoryRef::Part(tb)) {
+                    self.session.page_hint = pi;
+                    self.session.goal_x = None;
+                    self.session.close_typing();
+                    self.session.sel = Selection::caret(pos);
+                    self.session.clamp_selection();
+                }
+            }
+            return;
+        }
+
+        // In body mode: single-tapping directly on an existing Header/Footer text, page number,
+        // or header/footer text box immediately enters Header/Footer editing right where tapped.
+        if let Some((Some(_existing_hf), want_header)) = hf_zone {
+            let hit_tb = layout.header_footer_text_box_at(pi, x_pt, y_pt).is_some();
+            let hit_content = layout
+                .pages
+                .get(pi)
+                .is_some_and(|pg| hf_content_hit(pg, x_pt, y_pt, want_header));
+            if hit_tb || hit_content {
+                let _ = self.enter_hf_at(pi, x_pt, y_pt, want_header);
                 return;
             }
         }
@@ -590,13 +770,49 @@ impl Inner {
             self.session.page_hint = pi;
             self.session.goal_x = None;
             self.session.close_typing();
-            if extend_selection {
-                self.session.sel.focus = pos;
-            } else {
-                self.session.sel = Selection::caret(pos);
-            }
+            self.session.sel = Selection::caret(pos);
             self.session.clamp_selection();
         }
+    }
+
+    fn apply_double_tap(&mut self, page_index: u32, x_pt: f32, y_pt: f32, allow_hf_toggle: bool) {
+        self.composing_chars = 0;
+        self.handle_drag_pivot = None;
+        let pi = page_index as usize;
+        let layout = self.session.layout();
+
+        if allow_hf_toggle {
+            let in_hf = editing_header_footer(&self.session, &layout);
+            let hf_host = text_box_host(&self.session, &layout).unwrap_or(self.session.sel.focus.story);
+            let hf_zone = layout.header_footer_zone(pi, x_pt, y_pt);
+
+            if let Some((_, want_header)) = hf_zone {
+                let shown = layout
+                    .pages
+                    .get(pi)
+                    .and_then(|p| if want_header { p.header_story } else { p.footer_story })
+                    .map(StoryRef::Part);
+                if !in_hf || pi != self.session.page_hint || shown != Some(hf_host) {
+                    let _ = self.enter_hf_at(pi, x_pt, y_pt, want_header);
+                    return;
+                }
+            } else if in_hf {
+                let _ = self.session.run("insert.closeHeader", &json!({}));
+                let post_layout = self.session.layout();
+                let story = post_layout.story_at(pi, x_pt, y_pt).unwrap_or(StoryRef::Body);
+                if let Some(pos) = post_layout.hit(pi, x_pt, y_pt, story) {
+                    self.session.page_hint = pi;
+                    self.session.goal_x = None;
+                    self.session.close_typing();
+                    self.session.sel = Selection::caret(pos);
+                    self.session.clamp_selection();
+                }
+                return;
+            }
+        }
+
+        self.apply_tap(page_index, x_pt, y_pt, false);
+        let _ = self.session.run("select.word", &json!({}));
     }
 
     fn delete_composing_if_any(&mut self) {
@@ -719,10 +935,31 @@ impl Inner {
             Vec::new()
         };
 
+        let editing_hf = editing_header_footer(s, &layout);
         let pages: Vec<PageSizeInfo> = layout
             .pages
             .iter()
-            .map(|p| PageSizeInfo { width_pt: p.w, height_pt: p.h, body_x_pt: p.body.x, body_w_pt: p.body.w })
+            .enumerate()
+            .map(|(pi, p)| {
+                let labels = if editing_hf {
+                    cmd_hf::page_labels(s, &layout, pi)
+                } else {
+                    None
+                };
+                PageSizeInfo {
+                    width_pt: p.w,
+                    height_pt: p.h,
+                    body_x_pt: p.body.x,
+                    body_w_pt: p.body.w,
+                    body_y_pt: p.body.y,
+                    body_h_pt: p.body.h,
+                    hf_turned: p.hf_turned,
+                    header_label: labels.as_ref().map(|l| l[0].0.clone()),
+                    footer_label: labels.as_ref().map(|l| l[1].0.clone()),
+                    header_same_as_prev: labels.as_ref().is_some_and(|l| l[0].1),
+                    footer_same_as_prev: labels.as_ref().is_some_and(|l| l[1].1),
+                }
+            })
             .collect();
 
         let active_pi = caret
@@ -734,14 +971,19 @@ impl Inner {
         let (page_w, margin_l, margin_r, col_x, col_w) = if let Some(pg) = layout.pages.get(active_pi) {
             let cell_area = s.sel.focus.path.cell().and_then(|(tp, r, c)| {
                 let story = s.sel.focus.story;
-                let cell_rect = pg.items.iter().find_map(|it| match it {
-                    Placed::Cell { rect, table, row, cell, story: st, .. }
-                        if *table == tp && *st == story && *row == r && *cell == c =>
-                    {
-                        Some(*rect)
-                    }
-                    _ => None,
-                })?;
+                let cell_rect = pg
+                    .items
+                    .iter()
+                    .chain(&pg.header)
+                    .chain(&pg.footer)
+                    .find_map(|it| match it {
+                        Placed::Cell { rect, table, row, cell, story: st, .. }
+                            if *table == tp && *st == story && *row == r && *cell == c =>
+                        {
+                            Some(*rect)
+                        }
+                        _ => None,
+                    })?;
                 let tbl = s.doc.table(story, &tp)?;
                 let m = wordcraft_layout::cell_margins(&s.doc, tbl, r, c);
                 let (cl, cr) = (m[1].max(0.0), m[3].max(0.0));
@@ -792,6 +1034,33 @@ impl Inner {
             tabs: ruler_tabs,
         };
 
+        let hf = cmd_hf::state(&mut self.session);
+        let hf_page = cmd_hf::context(&mut self.session).map(|c| c.page).unwrap_or(active_pi);
+        let page_num_state = cmd_page_number::state(&mut self.session, active_pi).as_str().to_string();
+        let header_footer = HeaderFooterState {
+            editing: editing_hf || hf.editing,
+            is_header: hf.header,
+            page_index: hf_page as u32,
+            section: hf.section as u32,
+            sections: hf.sections as u32,
+            slot: match hf.slot {
+                HfSlot::Default => "default",
+                HfSlot::First => "first",
+                HfSlot::Even => "even",
+            }
+            .to_string(),
+            linked: hf.linked,
+            can_link: hf.can_link,
+            different_first: hf.different_first,
+            different_odd_even: hf.different_odd_even,
+            show_document_text: hf.show_document_text,
+            header_from_top_pt: hf.header_from_top,
+            footer_from_bottom_pt: hf.footer_from_bottom,
+            page_number_format: hf.page_number_format,
+            page_number_start: hf.page_number_start,
+            page_number_state: page_num_state,
+        };
+
         let rev = self.session.rev();
         let word_count = self.last_word_count;
         let selected_preview = self.preview_selected_text(512);
@@ -832,6 +1101,7 @@ impl Inner {
             selected_object,
             pages,
             ruler,
+            header_footer,
             status_message: s.status.clone(),
         }
     }
@@ -1319,6 +1589,18 @@ impl DocumentSession {
         Ok(self.finish_state(&mut guard))
     }
 
+    pub fn double_tap_at(
+        &self,
+        page_index: u32,
+        x_pt: f32,
+        y_pt: f32,
+        allow_hf_toggle: bool,
+    ) -> Result<EditorState, KhianKrubError> {
+        let mut guard = self.inner.lock().map_err(|_| KhianKrubError::failed("session lock poisoned"))?;
+        guard.apply_double_tap(page_index, x_pt, y_pt, allow_hf_toggle);
+        Ok(self.finish_state(&mut guard))
+    }
+
     pub fn begin_selection_drag(&self, is_start_handle: bool) -> Result<(), KhianKrubError> {
         let mut guard = self.inner.lock().map_err(|_| KhianKrubError::failed("session lock poisoned"))?;
         let (a, b) = guard.session.sel.ordered();
@@ -1404,7 +1686,7 @@ impl DocumentSession {
     }
 
     pub fn render_page(&self, page_index: u32, scale: f32, dark_page: bool) -> Result<RenderedPage, KhianKrubError> {
-        let (doc, page) = {
+        let (doc, page, opts) = {
             let mut guard = self.inner.lock().map_err(|_| KhianKrubError::failed("session lock poisoned"))?;
             let layout = guard.current_layout();
             let page = layout
@@ -1412,9 +1694,9 @@ impl DocumentSession {
                 .get(page_index as usize)
                 .cloned()
                 .ok_or_else(|| KhianKrubError::failed(format!("page {page_index} out of range")))?;
-            (guard.session.doc.clone(), page)
+            let opts = make_render_options(&guard.session, &layout, dark_page);
+            (guard.session.doc.clone(), page, opts)
         };
-        let opts = RenderOptions { dark: dark_page, ..RenderOptions::default() };
         let rendered = render_page(&doc, &page, scale.clamp(0.1, 4.0), &opts);
         Ok(RenderedPage {
             width: rendered.width,
@@ -1431,7 +1713,7 @@ impl DocumentSession {
         y_top_pt: f32,
         y_bottom_pt: f32,
     ) -> Result<RenderedBand, KhianKrubError> {
-        let (doc, page) = {
+        let (doc, page, opts) = {
             let mut guard = self.inner.lock().map_err(|_| KhianKrubError::failed("session lock poisoned"))?;
             let layout = guard.current_layout();
             let page = layout
@@ -1439,7 +1721,8 @@ impl DocumentSession {
                 .get(page_index as usize)
                 .cloned()
                 .ok_or_else(|| KhianKrubError::failed(format!("page {page_index} out of range")))?;
-            (guard.session.doc.clone(), page)
+            let opts = make_render_options(&guard.session, &layout, dark_page);
+            (guard.session.doc.clone(), page, opts)
         };
         let s = scale.clamp(0.1, 4.0);
         let full_h = ((page.h.min(1e6) * s).ceil() as u32).clamp(1, MAX_SIDE);
@@ -1448,7 +1731,6 @@ impl DocumentSession {
         let raw_bot = ((y_bottom_pt.max(y_top_pt + 1.0) * s).ceil() as u32).clamp(top_px + 1, full_h);
         let bot_px = ((raw_bot + 3) & !3).clamp(top_px + 1, full_h);
         let band_h = (bot_px - top_px).max(1);
-        let opts = RenderOptions { dark: dark_page, ..RenderOptions::default() };
         let rendered = render_page_band(&doc, &page, s, top_px, band_h, &opts);
         Ok(RenderedBand {
             width: rendered.width,
@@ -1472,7 +1754,7 @@ impl DocumentSession {
     ) -> Result<RenderedDiff, KhianKrubError> {
         let pi = page_index as usize;
         let s = scale.clamp(0.1, 4.0);
-        let (rev, doc, page, band_opt) = {
+        let (rev, doc, page, band_opt, opts) = {
             let mut guard = self.inner.lock().map_err(|_| KhianKrubError::failed("session lock poisoned"))?;
             let cur_layout = guard.current_layout();
             let rev = guard.session.rev();
@@ -1504,7 +1786,8 @@ impl DocumentSession {
                 Some(old_page) => diff_page_y_band(old_page, &page, track_changes),
                 None => Some((0.0, page.h)),
             };
-            (rev, guard.session.doc.clone(), page, band)
+            let opts = make_render_options(&guard.session, &cur_layout, dark_page);
+            (rev, guard.session.doc.clone(), page, band, opts)
         };
 
         let full_w = ((page.w.min(1e6) * s).ceil() as u32).clamp(1, MAX_SIDE);
@@ -1526,7 +1809,6 @@ impl DocumentSession {
         let raw_bot = ((y_bot_pt.max(y_top_pt + 1.0) * s).ceil() as u32).clamp(top_px + 1, full_h);
         let bot_px = ((raw_bot + 3) & !3).clamp(top_px + 1, full_h);
         let band_h = (bot_px - top_px).max(1);
-        let opts = RenderOptions { dark: dark_page, ..RenderOptions::default() };
         let rendered = render_page_band(&doc, &page, s, top_px, band_h, &opts);
         Ok(RenderedDiff {
             rev,
@@ -1996,6 +2278,68 @@ mod tests {
 
         let st_undo = doc.run_command("edit.undo".into(), "{}".into()).unwrap();
         assert_eq!(st_undo.ruler.tabs.len(), 1);
+    }
+
+    #[test]
+    fn header_footer_click_double_tap_and_page_number_format_roundtrip() {
+        let doc = DocumentSession::new_thai_blank();
+        let st0 = doc.commit_text("เนื้อหาหน้าแรก".into()).unwrap();
+        assert!(!st0.header_footer.editing);
+        assert!(st0.pages[0].header_label.is_none());
+
+        // 1) Double-tap empty top header zone -> creates & opens Header editing mode
+        let st_hdr = doc.double_tap_at(0, 120.0, 28.0, true).unwrap();
+        assert!(st_hdr.header_footer.editing, "double-tap in header zone must enter HF editing");
+        assert!(st_hdr.header_footer.is_header);
+        assert!(st_hdr.pages[0].header_label.is_some());
+        assert!(st_hdr.pages[0].footer_label.is_some());
+
+        // 2) Type text in Header & verify single-tap inside Header keeps editing Header
+        let st_typed = doc.commit_text("หัวกระดาษทดสอบ".into()).unwrap();
+        assert!(st_typed.header_footer.editing);
+        assert!(st_typed.header_footer.is_header);
+        let caret_hdr = st_typed.caret.as_ref().expect("caret visible in header");
+        assert!(caret_hdr.y < st_typed.pages[0].body_y_pt, "caret must be inside header zone");
+
+        // 3) Single-tap in Footer zone while editing Header -> seamlessly switches to Footer
+        let page_h = st_typed.pages[0].height_pt;
+        let st_ftr = doc.tap_at(0, 200.0, page_h - 24.0, false).unwrap();
+        assert!(st_ftr.header_footer.editing);
+        assert!(!st_ftr.header_footer.is_header, "single-tap in footer zone while editing header switches to footer");
+
+        // 4) Insert Page Number at bottom + set Thai digits starting at 5
+        let st_pn = doc
+            .run_command("insert.pageNumber".into(), json!({"position": "bottom", "align": "center"}).to_string())
+            .unwrap();
+        assert_eq!(st_pn.header_footer.page_number_state, "shown");
+        let st_fmt = doc
+            .run_command(
+                "layout.pageNumberFormat".into(),
+                json!({"format": "thaiNumbers", "start": 5}).to_string(),
+            )
+            .unwrap();
+        assert_eq!(st_fmt.header_footer.page_number_format, "thaiNumbers");
+        assert_eq!(st_fmt.header_footer.page_number_start, Some(5));
+
+        // 5) Double-tap body -> exits Header/Footer back to Body
+        let st_body = doc.double_tap_at(0, 120.0, 200.0, true).unwrap();
+        assert!(!st_body.header_footer.editing, "double-tap in body must exit HF editing");
+        assert!(st_body.pages[0].header_label.is_none());
+
+        // 6) Single-tap directly on the existing rendered Header text from Body -> re-enters Header!
+        let st_reenter = doc.tap_at(0, caret_hdr.x - 10.0, caret_hdr.y + 4.0, false).unwrap();
+        assert!(st_reenter.header_footer.editing, "single-tap directly on existing header text must enter HF editing");
+        assert!(st_reenter.header_footer.is_header);
+
+        // 7) Close Header & verify saved DOCX contains pgNumType fmt="thaiNumbers" start="5"
+        let st_closed = doc.run_command("insert.closeHeader".into(), "{}".into()).unwrap();
+        assert!(!st_closed.header_footer.editing);
+        let bytes = doc.save_bytes("hf_test.docx".into()).unwrap();
+        let mut z = zip::ZipArchive::new(std::io::Cursor::new(bytes)).unwrap();
+        let mut doc_xml = String::new();
+        std::io::Read::read_to_string(&mut z.by_name("word/document.xml").unwrap(), &mut doc_xml).unwrap();
+        assert!(doc_xml.contains("thaiNumbers"), "saved docx must keep thaiNumbers page number format: {doc_xml}");
+        assert!(doc_xml.contains("w:start=\"5\""), "saved docx must keep page number start=5: {doc_xml}");
     }
 }
 

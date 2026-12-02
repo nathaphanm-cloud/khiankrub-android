@@ -99,6 +99,7 @@ import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.SelectAll
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Straighten
+import androidx.compose.material.icons.filled.Tag
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.ZoomIn
@@ -193,10 +194,17 @@ import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.roundToInt
 
+private fun computeHfRenderMode(st: EditorState): Int = when {
+    !st.headerFooter.editing -> 0
+    st.headerFooter.showDocumentText -> 1
+    else -> 2
+}
+
 private data class PageBitmapEntry(
     val rev: Long,
     val scaleBucket: Int,
     val dark: Boolean,
+    val hfRenderMode: Int,
     val frontBitmap: Bitmap,
     val prevBitmap: Bitmap?,
     val spareBitmap: Bitmap?,
@@ -208,6 +216,7 @@ private data class PageRenderTarget(
     val scale: Float,
     val scaleBucket: Int,
     val dark: Boolean,
+    val hfRenderMode: Int,
     val focusPage: Int,
 )
 
@@ -262,6 +271,7 @@ private fun renderFullPageTripleBuffered(
     scale: Float,
     scaleBucket: Int,
     dark: Boolean,
+    hfRenderMode: Int,
     cur: PageBitmapEntry?,
 ): PageBitmapEntry? = runCatching {
     val diff = session.renderPageDiff(pageIdx.toUInt(), scale, dark, 0uL)
@@ -274,6 +284,7 @@ private fun renderFullPageTripleBuffered(
         rev = diff.rev.toLong(),
         scaleBucket = scaleBucket,
         dark = dark,
+        hfRenderMode = hfRenderMode,
         frontBitmap = target,
         prevBitmap = keepMatchingBuffer(cur?.frontBitmap, w, h),
         spareBitmap = keepMatchingBuffer(cur?.prevBitmap, w, h),
@@ -287,6 +298,7 @@ private fun renderDiffPageTripleBuffered(
     scale: Float,
     scaleBucket: Int,
     dark: Boolean,
+    hfRenderMode: Int,
     cur: PageBitmapEntry,
     srcCopyPaint: Paint,
 ): PageBitmapEntry? = runCatching {
@@ -305,11 +317,12 @@ private fun renderDiffPageTripleBuffered(
             scale = scale,
             scaleBucket = scaleBucket,
             dark = dark,
+            hfRenderMode = hfRenderMode,
             cur = cur,
         )
     }
     if (diff.unchanged || diff.height == 0u || diff.rgbaPixels.isEmpty()) {
-        return@runCatching cur.copy(rev = diff.rev.toLong())
+        return@runCatching cur.copy(rev = diff.rev.toLong(), hfRenderMode = hfRenderMode)
     }
     val bh = diff.height.toInt().coerceAtLeast(1)
     val yOff = diff.yOffsetPx.toInt()
@@ -329,6 +342,7 @@ private fun renderDiffPageTripleBuffered(
         rev = diff.rev.toLong(),
         scaleBucket = scaleBucket,
         dark = dark,
+        hfRenderMode = hfRenderMode,
         frontBitmap = target,
         prevBitmap = keepMatchingBuffer(cur.frontBitmap, w, fullH),
         spareBitmap = keepMatchingBuffer(cur.prevBitmap, w, fullH),
@@ -363,6 +377,7 @@ private enum class ActiveSheet {
     LINE_SPACING,
     NUMBERING,
     TABS,
+    HEADER_FOOTER,
     OBJECT_SIZE,
     OBJECT_WRAP,
 }
@@ -585,6 +600,7 @@ fun DocumentEditorScreen(
         } else {
             null
         }
+        val targetHfMode = computeHfRenderMode(st)
         val patchedEntry = if (curEntry != null && focusPage in st.pages.indices) {
             val (targetScale, targetBucket) = computeRenderScale(
                 pageSize = st.pages[focusPage],
@@ -594,6 +610,7 @@ fun DocumentEditorScreen(
             )
             if (curEntry.scaleBucket == targetBucket &&
                 curEntry.dark == snap.dark &&
+                curEntry.hfRenderMode == targetHfMode &&
                 curEntry.rev != st.rev.toLong()
             ) {
                 withContext(Dispatchers.Default) {
@@ -603,8 +620,24 @@ fun DocumentEditorScreen(
                         scale = targetScale,
                         scaleBucket = targetBucket,
                         dark = snap.dark,
+                        hfRenderMode = targetHfMode,
                         cur = curEntry,
                         srcCopyPaint = srcCopyPaint,
+                    )
+                }
+            } else if (curEntry.scaleBucket == targetBucket &&
+                curEntry.dark == snap.dark &&
+                curEntry.hfRenderMode != targetHfMode
+            ) {
+                withContext(Dispatchers.Default) {
+                    renderFullPageTripleBuffered(
+                        session = session,
+                        pageIdx = focusPage,
+                        scale = targetScale,
+                        scaleBucket = targetBucket,
+                        dark = snap.dark,
+                        hfRenderMode = targetHfMode,
+                        cur = curEntry,
                     )
                 }
             } else {
@@ -1017,6 +1050,7 @@ fun DocumentEditorScreen(
                         showFindBar = false
                     }
                     state.hasSelection -> runCmd("select.collapse", messageOnError = false)
+                    state.headerFooter.editing -> runCmd("insert.closeHeader", messageOnError = false)
                 }
             }
 
@@ -1025,11 +1059,19 @@ fun DocumentEditorScreen(
         }
     }
 
-    BackHandler(enabled = mouseContextMenu != null || activeSheet != ActiveSheet.NONE) {
-        if (mouseContextMenu != null) {
-            mouseContextMenu = null
-        } else {
-            activeSheet = ActiveSheet.NONE
+    LaunchedEffect(isViewOnly) {
+        if (isViewOnly && state.headerFooter.editing) {
+            dispatchSessionOp(messageOnError = false, forceImeRestart = false) {
+                session.runCommand("insert.closeHeader", "{}")
+            }
+        }
+    }
+
+    BackHandler(enabled = mouseContextMenu != null || activeSheet != ActiveSheet.NONE || state.headerFooter.editing) {
+        when {
+            mouseContextMenu != null -> mouseContextMenu = null
+            activeSheet != ActiveSheet.NONE -> activeSheet = ActiveSheet.NONE
+            state.headerFooter.editing -> runCmd("insert.closeHeader", messageOnError = false)
         }
     }
 
@@ -1153,7 +1195,7 @@ fun DocumentEditorScreen(
                                     },
                                 )
                                 DropdownMenuItem(
-                                    text = { Text("แสดงไม้บรรทัดและแท็บ") },
+                                    text = { Text("แสดงแถบไม้บรรทัดและหัว/ท้ายกระดาษ") },
                                     leadingIcon = {
                                         Icon(
                                             if (showRuler) Icons.Default.Check else Icons.Default.Straighten,
@@ -1166,6 +1208,14 @@ fun DocumentEditorScreen(
                                     },
                                 )
                                 if (!isViewOnly) {
+                                    DropdownMenuItem(
+                                        text = { Text("หัวกระดาษ / ท้ายกระดาษ / เลขหน้า…") },
+                                        leadingIcon = { Icon(Icons.Default.Tag, contentDescription = null) },
+                                        onClick = {
+                                            showOverflowMenu = false
+                                            openSheetFast(ActiveSheet.HEADER_FOOTER)
+                                        },
+                                    )
                                     DropdownMenuItem(
                                         text = { Text("ตั้งค่าแท็บและระยะเยื้อง…") },
                                         leadingIcon = { Icon(Icons.Default.Tune, contentDescription = null) },
@@ -1449,7 +1499,8 @@ fun DocumentEditorScreen(
                 val totalContentWidthPx = max(containerWidthPx, maxZoomedPageWidthPx + horizontalMarginPx)
                 val totalContentWidthDp = with(density) { totalContentWidthPx.toDp() }
 
-                if (showRuler) {
+                val showUnifiedRibbon = showRuler || (!isViewOnly && state.headerFooter.editing)
+                if (showUnifiedRibbon) {
                     val activePageIdx = state.ruler.pageIndex.toInt().coerceIn(0, (state.pages.size - 1).coerceAtLeast(0))
                     val activePageW = state.pages.getOrNull(activePageIdx)?.widthPt
                         ?: state.ruler.pageWidthPt.coerceAtLeast(1f)
@@ -1460,6 +1511,7 @@ fun DocumentEditorScreen(
 
                     HorizontalRulerBar(
                         ruler = state.ruler,
+                        headerFooter = state.headerFooter,
                         displayScale = activeDisplayScale,
                         pageLeftInViewportPx = pageLeftInViewportPx,
                         darkTheme = darkPage,
@@ -1470,6 +1522,19 @@ fun DocumentEditorScreen(
                         onToggleUnit = { toggleRulerUnitPersisted() },
                         onInsertTab = { runCmd("text.tab", messageOnError = false) },
                         onOpenTabsSheet = { openSheetFast(ActiveSheet.TABS) },
+                        onEditHeader = {
+                            val targetPage = if (state.headerFooter.editing) state.headerFooter.pageIndex.toInt() else activePageIdx
+                            runCmd("insert.editHeader", JSONObject().put("page", targetPage))
+                        },
+                        onEditFooter = {
+                            val targetPage = if (state.headerFooter.editing) state.headerFooter.pageIndex.toInt() else activePageIdx
+                            runCmd("insert.editFooter", JSONObject().put("page", targetPage))
+                        },
+                        onOpenHeaderFooterSheet = { openSheetFast(ActiveSheet.HEADER_FOOTER) },
+                        onCloseHeaderFooter = { runCmd("insert.closeHeader") },
+                        onPrevSectionHf = { runCmd("hf.previous") },
+                        onNextSectionHf = { runCmd("hf.next") },
+                        onToggleLinkToPrevious = { runCmd("layout.linkToPrevious") },
                         onCloseRuler = { setShowRulerPersisted(false) },
                         onCommitIndents = { leftPt, rightPt, firstLinePt ->
                             val params = JSONObject()
@@ -1640,11 +1705,13 @@ fun DocumentEditorScreen(
                                     ?: state.selectionRects.firstOrNull()?.page?.toInt()
                                     ?: -1
 
+                                val hfRenderMode = computeHfRenderMode(state)
                                 val renderTarget = PageRenderTarget(
                                     rev = state.rev.toLong(),
                                     scale = steppedRenderScale,
                                     scaleBucket = renderBucket,
                                     dark = darkPage,
+                                    hfRenderMode = hfRenderMode,
                                     focusPage = primaryFocusPage,
                                 )
                                 val currentTarget by rememberUpdatedState(renderTarget)
@@ -1662,6 +1729,7 @@ fun DocumentEditorScreen(
                                         if (latestCur == null ||
                                             latestCur.scaleBucket != entry.scaleBucket ||
                                             latestCur.dark != entry.dark ||
+                                            latestCur.hfRenderMode != entry.hfRenderMode ||
                                             latestCur.rev <= entry.rev
                                         ) {
                                             pageBitmaps[pageIdx] = entry
@@ -1685,16 +1753,18 @@ fun DocumentEditorScreen(
                                         if (cur != null &&
                                             cur.rev >= req.rev &&
                                             cur.scaleBucket == req.scaleBucket &&
-                                            cur.dark == req.dark
+                                            cur.dark == req.dark &&
+                                            cur.hfRenderMode == req.hfRenderMode
                                         ) {
                                             continue
                                         }
 
-                                        // Same zoom & dark mode, newer revision: use Rust layout-diff strip
+                                        // Same zoom, dark mode & HF mode, newer revision: use Rust layout-diff strip
                                         // (instant 0ms no-op if page unchanged, or exact seamless band patch).
                                         if (cur != null &&
                                             cur.scaleBucket == req.scaleBucket &&
                                             cur.dark == req.dark &&
+                                            cur.hfRenderMode == req.hfRenderMode &&
                                             cur.rev != req.rev
                                         ) {
                                             if (req.focusPage != -1 && req.focusPage != pageIdx) {
@@ -1707,7 +1777,8 @@ fun DocumentEditorScreen(
                                             val curLatest = pageBitmaps[pageIdx]
                                             if (curLatest != null &&
                                                 curLatest.scaleBucket == req.scaleBucket &&
-                                                curLatest.dark == req.dark
+                                                curLatest.dark == req.dark &&
+                                                curLatest.hfRenderMode == req.hfRenderMode
                                             ) {
                                                 if (curLatest.rev >= req.rev) continue
                                                 val patched = withContext(Dispatchers.Default) {
@@ -1717,6 +1788,7 @@ fun DocumentEditorScreen(
                                                         scale = req.scale,
                                                         scaleBucket = req.scaleBucket,
                                                         dark = req.dark,
+                                                        hfRenderMode = req.hfRenderMode,
                                                         cur = curLatest,
                                                         srcCopyPaint = srcCopyPaint,
                                                     )
@@ -1729,7 +1801,7 @@ fun DocumentEditorScreen(
                                         }
 
                                         // Debounce pinch-zoom slightly before full rasterization
-                                        if (cur != null && cur.scaleBucket != req.scaleBucket && cur.dark == req.dark) {
+                                        if (cur != null && cur.scaleBucket != req.scaleBucket && cur.dark == req.dark && cur.hfRenderMode == req.hfRenderMode) {
                                             delay(65L)
                                             while (true) {
                                                 val newer = targetChannel.tryReceive().getOrNull() ?: break
@@ -1746,6 +1818,7 @@ fun DocumentEditorScreen(
                                                     scale = req.scale,
                                                     scaleBucket = req.scaleBucket,
                                                     dark = req.dark,
+                                                    hfRenderMode = req.hfRenderMode,
                                                     cur = curBeforeFull,
                                                 )
                                             }
@@ -1788,12 +1861,11 @@ fun DocumentEditorScreen(
                                                     val xPt = offset.x / displayScale
                                                     val yPt = offset.y / displayScale
                                                     imeView?.flushComposingNow()
-                                                    if (!isViewOnly || state.hasSelection || state.selectedObject != null) {
+                                                    if (!isViewOnly) {
                                                         dispatchSessionOp(
                                                             forceImeRestart = true,
                                                             onCommitted = { st ->
                                                                 when {
-                                                                    isViewOnly -> imeView?.hideKeyboard()
                                                                     st.selectedObject != null -> imeView?.focusWithoutSoftKeyboard()
                                                                     externalKeyboardMode -> imeView?.focusWithoutSoftKeyboard()
                                                                     else -> imeView?.showKeyboard()
@@ -1802,6 +1874,9 @@ fun DocumentEditorScreen(
                                                         ) {
                                                             session.tapAt(pageIdx.toUInt(), xPt, yPt, false)
                                                         }
+                                                    } else if (state.hasSelection || state.selectedObject != null) {
+                                                        runCmd("select.collapse", messageOnError = false)
+                                                        imeView?.hideKeyboard()
                                                     } else {
                                                         imeView?.hideKeyboard()
                                                     }
@@ -1823,7 +1898,7 @@ fun DocumentEditorScreen(
                                                             }
                                                         },
                                                     ) {
-                                                        session.selectWordAt(pageIdx.toUInt(), xPt, yPt)
+                                                        session.doubleTapAt(pageIdx.toUInt(), xPt, yPt, !isViewOnly)
                                                     }
                                                 },
                                                 onLongPress = { offset ->
@@ -1956,9 +2031,9 @@ fun DocumentEditorScreen(
                                                                                 }
                                                                             },
                                                                         ) {
-                                                                            session.selectWordAt(pageIdx.toUInt(), startXPt, startYPt)
+                                                                            session.doubleTapAt(pageIdx.toUInt(), startXPt, startYPt, !curIsViewOnly)
                                                                         }
-                                                                    } else if (!curIsViewOnly || curHasSelection || curSelectedObject != null || shiftHeld) {
+                                                                    } else if (!curIsViewOnly || shiftHeld) {
                                                                         dispatchSessionOp(
                                                                             forceImeRestart = true,
                                                                             onCommitted = { st ->
@@ -1971,6 +2046,9 @@ fun DocumentEditorScreen(
                                                                         ) {
                                                                             session.tapAt(pageIdx.toUInt(), startXPt, startYPt, shiftHeld)
                                                                         }
+                                                                    } else if (curHasSelection || curSelectedObject != null) {
+                                                                        runCmd("select.collapse", messageOnError = false)
+                                                                        imeView?.hideKeyboard()
                                                                     } else {
                                                                         imeView?.hideKeyboard()
                                                                     }
@@ -2051,6 +2129,15 @@ fun DocumentEditorScreen(
                                                 ),
                                             )
                                         }
+                                    }
+
+                                    // Dashed Header & Footer boundaries + Thai tags while editing Header/Footer
+                                    if (!isViewOnly && state.headerFooter.editing) {
+                                        HeaderFooterPageOverlay(
+                                            pageSize = pageSize,
+                                            displayScale = displayScale,
+                                            darkPage = darkPage,
+                                        )
                                     }
 
                                     // Selected picture / shape / chart resize & move overlay
@@ -2460,6 +2547,66 @@ fun DocumentEditorScreen(
                                 },
                                 onClose = { activeSheet = ActiveSheet.NONE },
                             )
+                            ActiveSheet.HEADER_FOOTER -> {
+                                val hfPageIdx = if (state.headerFooter.editing) {
+                                    state.headerFooter.pageIndex.toInt()
+                                } else {
+                                    state.ruler.pageIndex.toInt().coerceIn(0, (state.pages.size - 1).coerceAtLeast(0))
+                                }
+                                PageNumberAndHfSheet(
+                                    hf = state.headerFooter,
+                                    activePageIndex = hfPageIdx,
+                                    useCm = rulerUseCm,
+                                    onToggleUnit = { toggleRulerUnitPersisted() },
+                                    onEditHeader = { runCmd("insert.editHeader", JSONObject().put("page", hfPageIdx)) },
+                                    onEditFooter = { runCmd("insert.editFooter", JSONObject().put("page", hfPageIdx)) },
+                                    onCloseHeaderFooter = { runCmd("insert.closeHeader") },
+                                    onRemoveHeader = { runCmd("insert.removeHeader") },
+                                    onRemoveFooter = { runCmd("insert.removeFooter") },
+                                    onInsertPageNumber = { position, align, format ->
+                                        val params = JSONObject()
+                                            .put("position", position)
+                                            .put("align", align)
+                                        if (format != null) params.put("format", format)
+                                        runCmd("insert.pageNumber", params)
+                                    },
+                                    onInsertDate = {
+                                        runCmd("insert.dateTime", JSONObject().put("format", "d/M/yyyy").put("update", true))
+                                    },
+                                    onSetPageNumberFormat = { format, startAt, continueFromPrev ->
+                                        val params = JSONObject()
+                                        if (format != null) params.put("format", format)
+                                        if (continueFromPrev) {
+                                            params.put("continue", true)
+                                        } else if (startAt != null) {
+                                            params.put("start", startAt)
+                                        }
+                                        runCmd("layout.pageNumberFormat", params)
+                                    },
+                                    onToggleDifferentFirst = { on ->
+                                        runCmd("layout.differentFirstPage", JSONObject().put("value", on))
+                                    },
+                                    onToggleDifferentOddEven = { on ->
+                                        runCmd("layout.differentOddEven", JSONObject().put("value", on))
+                                    },
+                                    onToggleHidePageNumberHere = {
+                                        runCmd("hf.hidePageNumber", JSONObject().put("page", hfPageIdx))
+                                    },
+                                    onToggleLinkToPrevious = {
+                                        runCmd("layout.linkToPrevious")
+                                    },
+                                    onToggleShowDocumentText = { on ->
+                                        runCmd("hf.showDocumentText", JSONObject().put("value", on))
+                                    },
+                                    onSetHfPosition = { headerPt, footerPt ->
+                                        val params = JSONObject()
+                                        if (headerPt != null) params.put("header", headerPt.toDouble())
+                                        if (footerPt != null) params.put("footer", footerPt.toDouble())
+                                        runCmd("hf.position", params)
+                                    },
+                                    onClose = { activeSheet = ActiveSheet.NONE },
+                                )
+                            }
                             ActiveSheet.OBJECT_SIZE -> {
                                 val obj = state.selectedObject
                                 if (obj != null) {

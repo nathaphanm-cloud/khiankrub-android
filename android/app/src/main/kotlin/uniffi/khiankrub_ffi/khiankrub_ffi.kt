@@ -747,6 +747,8 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_khiankrub_ffi_checksum_method_documentsession_delete_surrounding(
     ): Int
+    external fun uniffi_khiankrub_ffi_checksum_method_documentsession_double_tap_at(
+    ): Int
     external fun uniffi_khiankrub_ffi_checksum_method_documentsession_drag_selection_handle(
     ): Int
     external fun uniffi_khiankrub_ffi_checksum_method_documentsession_end_selection_drag(
@@ -835,6 +837,8 @@ internal object UniffiLib {
     external fun uniffi_khiankrub_ffi_fn_method_documentsession_commit_text(`ptr`: Long,`text`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
     external fun uniffi_khiankrub_ffi_fn_method_documentsession_delete_surrounding(`ptr`: Long,`beforeChars`: Int,`afterChars`: Int,uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
+    external fun uniffi_khiankrub_ffi_fn_method_documentsession_double_tap_at(`ptr`: Long,`pageIndex`: Int,`xPt`: Float,`yPt`: Float,`allowHfToggle`: Byte,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
     external fun uniffi_khiankrub_ffi_fn_method_documentsession_drag_selection_handle(`ptr`: Long,`isStartHandle`: Byte,`pageIndex`: Int,`xPt`: Float,`yPt`: Float,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
@@ -1024,6 +1028,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_khiankrub_ffi_checksum_method_documentsession_delete_surrounding() and 0xFFFF) != 35928) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_khiankrub_ffi_checksum_method_documentsession_double_tap_at() and 0xFFFF) != 58793) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_khiankrub_ffi_checksum_method_documentsession_drag_selection_handle() and 0xFFFF) != 34153) {
@@ -1561,6 +1568,8 @@ public interface DocumentSessionInterface {
     
     fun `deleteSurrounding`(`beforeChars`: kotlin.UInt, `afterChars`: kotlin.UInt): EditorState
     
+    fun `doubleTapAt`(`pageIndex`: kotlin.UInt, `xPt`: kotlin.Float, `yPt`: kotlin.Float, `allowHfToggle`: kotlin.Boolean): EditorState
+    
     fun `dragSelectionHandle`(`isStartHandle`: kotlin.Boolean, `pageIndex`: kotlin.UInt, `xPt`: kotlin.Float, `yPt`: kotlin.Float): EditorState
     
     fun `endSelectionDrag`()
@@ -1802,6 +1811,24 @@ open class DocumentSession: Disposable, AutoCloseable, DocumentSessionInterface
         
         FfiConverterUInt.lower(`beforeChars`),
         FfiConverterUInt.lower(`afterChars`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    @Throws(KhianKrubException::class)override fun `doubleTapAt`(`pageIndex`: kotlin.UInt, `xPt`: kotlin.Float, `yPt`: kotlin.Float, `allowHfToggle`: kotlin.Boolean): EditorState {
+            return FfiConverterTypeEditorState.lift(
+    callWithHandle {
+    uniffiRustCallWithError(KhianKrubException) { _status ->
+    UniffiLib.uniffi_khiankrub_ffi_fn_method_documentsession_double_tap_at(
+        it,
+        
+        FfiConverterUInt.lower(`pageIndex`),
+        FfiConverterFloat.lower(`xPt`),
+        FfiConverterFloat.lower(`yPt`),
+        FfiConverterBoolean.lower(`allowHfToggle`),_status)
 }
     }
     )
@@ -2297,6 +2324,8 @@ data class EditorState (
     , 
     var `ruler`: RulerState
     , 
+    var `headerFooter`: HeaderFooterState
+    , 
     var `statusMessage`: kotlin.String
     
 ){
@@ -2341,6 +2370,7 @@ public object FfiConverterTypeEditorState: FfiConverterRustBuffer<EditorState> {
             FfiConverterOptionalTypeSelectedObjectInfo.read(buf),
             FfiConverterSequenceTypePageSizeInfo.read(buf),
             FfiConverterTypeRulerState.read(buf),
+            FfiConverterTypeHeaderFooterState.read(buf),
             FfiConverterString.read(buf),
         )
     }
@@ -2373,6 +2403,7 @@ public object FfiConverterTypeEditorState: FfiConverterRustBuffer<EditorState> {
             FfiConverterOptionalTypeSelectedObjectInfo.allocationSize(value.`selectedObject`) +
             FfiConverterSequenceTypePageSizeInfo.allocationSize(value.`pages`) +
             FfiConverterTypeRulerState.allocationSize(value.`ruler`) +
+            FfiConverterTypeHeaderFooterState.allocationSize(value.`headerFooter`) +
             FfiConverterString.allocationSize(value.`statusMessage`)
     )
 
@@ -2404,7 +2435,125 @@ public object FfiConverterTypeEditorState: FfiConverterRustBuffer<EditorState> {
             FfiConverterOptionalTypeSelectedObjectInfo.write(value.`selectedObject`, buf)
             FfiConverterSequenceTypePageSizeInfo.write(value.`pages`, buf)
             FfiConverterTypeRulerState.write(value.`ruler`, buf)
+            FfiConverterTypeHeaderFooterState.write(value.`headerFooter`, buf)
             FfiConverterString.write(value.`statusMessage`, buf)
+    }
+}
+
+
+
+data class HeaderFooterState (
+    var `editing`: kotlin.Boolean
+    , 
+    var `isHeader`: kotlin.Boolean
+    , 
+    var `pageIndex`: kotlin.UInt
+    , 
+    var `section`: kotlin.UInt
+    , 
+    var `sections`: kotlin.UInt
+    , 
+    /**
+     * `"default"` | `"first"` | `"even"`
+     */
+    var `slot`: kotlin.String
+    , 
+    var `linked`: kotlin.Boolean
+    , 
+    var `canLink`: kotlin.Boolean
+    , 
+    var `differentFirst`: kotlin.Boolean
+    , 
+    var `differentOddEven`: kotlin.Boolean
+    , 
+    var `showDocumentText`: kotlin.Boolean
+    , 
+    var `headerFromTopPt`: kotlin.Float
+    , 
+    var `footerFromBottomPt`: kotlin.Float
+    , 
+    /**
+     * OOXML `ST_NumberFormat` (e.g. `"decimal"`, `"thaiNumbers"`, `"thaiLetters"`, `"lowerRoman"`, `"upperRoman"`).
+     */
+    var `pageNumberFormat`: kotlin.String
+    , 
+    var `pageNumberStart`: kotlin.UInt?
+    , 
+    /**
+     * `"shown"` | `"hidden"` | `"none"` on the active page.
+     */
+    var `pageNumberState`: kotlin.String
+    
+){
+    
+
+    
+
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeHeaderFooterState: FfiConverterRustBuffer<HeaderFooterState> {
+    override fun read(buf: ByteBuffer): HeaderFooterState {
+        return HeaderFooterState(
+            FfiConverterBoolean.read(buf),
+            FfiConverterBoolean.read(buf),
+            FfiConverterUInt.read(buf),
+            FfiConverterUInt.read(buf),
+            FfiConverterUInt.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterBoolean.read(buf),
+            FfiConverterBoolean.read(buf),
+            FfiConverterBoolean.read(buf),
+            FfiConverterBoolean.read(buf),
+            FfiConverterBoolean.read(buf),
+            FfiConverterFloat.read(buf),
+            FfiConverterFloat.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterOptionalUInt.read(buf),
+            FfiConverterString.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: HeaderFooterState) = (
+            FfiConverterBoolean.allocationSize(value.`editing`) +
+            FfiConverterBoolean.allocationSize(value.`isHeader`) +
+            FfiConverterUInt.allocationSize(value.`pageIndex`) +
+            FfiConverterUInt.allocationSize(value.`section`) +
+            FfiConverterUInt.allocationSize(value.`sections`) +
+            FfiConverterString.allocationSize(value.`slot`) +
+            FfiConverterBoolean.allocationSize(value.`linked`) +
+            FfiConverterBoolean.allocationSize(value.`canLink`) +
+            FfiConverterBoolean.allocationSize(value.`differentFirst`) +
+            FfiConverterBoolean.allocationSize(value.`differentOddEven`) +
+            FfiConverterBoolean.allocationSize(value.`showDocumentText`) +
+            FfiConverterFloat.allocationSize(value.`headerFromTopPt`) +
+            FfiConverterFloat.allocationSize(value.`footerFromBottomPt`) +
+            FfiConverterString.allocationSize(value.`pageNumberFormat`) +
+            FfiConverterOptionalUInt.allocationSize(value.`pageNumberStart`) +
+            FfiConverterString.allocationSize(value.`pageNumberState`)
+    )
+
+    override fun write(value: HeaderFooterState, buf: ByteBuffer) {
+            FfiConverterBoolean.write(value.`editing`, buf)
+            FfiConverterBoolean.write(value.`isHeader`, buf)
+            FfiConverterUInt.write(value.`pageIndex`, buf)
+            FfiConverterUInt.write(value.`section`, buf)
+            FfiConverterUInt.write(value.`sections`, buf)
+            FfiConverterString.write(value.`slot`, buf)
+            FfiConverterBoolean.write(value.`linked`, buf)
+            FfiConverterBoolean.write(value.`canLink`, buf)
+            FfiConverterBoolean.write(value.`differentFirst`, buf)
+            FfiConverterBoolean.write(value.`differentOddEven`, buf)
+            FfiConverterBoolean.write(value.`showDocumentText`, buf)
+            FfiConverterFloat.write(value.`headerFromTopPt`, buf)
+            FfiConverterFloat.write(value.`footerFromBottomPt`, buf)
+            FfiConverterString.write(value.`pageNumberFormat`, buf)
+            FfiConverterOptionalUInt.write(value.`pageNumberStart`, buf)
+            FfiConverterString.write(value.`pageNumberState`, buf)
     }
 }
 
@@ -2539,6 +2688,20 @@ data class PageSizeInfo (
     var `bodyXPt`: kotlin.Float
     , 
     var `bodyWPt`: kotlin.Float
+    , 
+    var `bodyYPt`: kotlin.Float
+    , 
+    var `bodyHPt`: kotlin.Float
+    , 
+    var `hfTurned`: kotlin.Boolean
+    , 
+    var `headerLabel`: kotlin.String?
+    , 
+    var `footerLabel`: kotlin.String?
+    , 
+    var `headerSameAsPrev`: kotlin.Boolean
+    , 
+    var `footerSameAsPrev`: kotlin.Boolean
     
 ){
     
@@ -2559,6 +2722,13 @@ public object FfiConverterTypePageSizeInfo: FfiConverterRustBuffer<PageSizeInfo>
             FfiConverterFloat.read(buf),
             FfiConverterFloat.read(buf),
             FfiConverterFloat.read(buf),
+            FfiConverterFloat.read(buf),
+            FfiConverterFloat.read(buf),
+            FfiConverterBoolean.read(buf),
+            FfiConverterOptionalString.read(buf),
+            FfiConverterOptionalString.read(buf),
+            FfiConverterBoolean.read(buf),
+            FfiConverterBoolean.read(buf),
         )
     }
 
@@ -2566,7 +2736,14 @@ public object FfiConverterTypePageSizeInfo: FfiConverterRustBuffer<PageSizeInfo>
             FfiConverterFloat.allocationSize(value.`widthPt`) +
             FfiConverterFloat.allocationSize(value.`heightPt`) +
             FfiConverterFloat.allocationSize(value.`bodyXPt`) +
-            FfiConverterFloat.allocationSize(value.`bodyWPt`)
+            FfiConverterFloat.allocationSize(value.`bodyWPt`) +
+            FfiConverterFloat.allocationSize(value.`bodyYPt`) +
+            FfiConverterFloat.allocationSize(value.`bodyHPt`) +
+            FfiConverterBoolean.allocationSize(value.`hfTurned`) +
+            FfiConverterOptionalString.allocationSize(value.`headerLabel`) +
+            FfiConverterOptionalString.allocationSize(value.`footerLabel`) +
+            FfiConverterBoolean.allocationSize(value.`headerSameAsPrev`) +
+            FfiConverterBoolean.allocationSize(value.`footerSameAsPrev`)
     )
 
     override fun write(value: PageSizeInfo, buf: ByteBuffer) {
@@ -2574,6 +2751,13 @@ public object FfiConverterTypePageSizeInfo: FfiConverterRustBuffer<PageSizeInfo>
             FfiConverterFloat.write(value.`heightPt`, buf)
             FfiConverterFloat.write(value.`bodyXPt`, buf)
             FfiConverterFloat.write(value.`bodyWPt`, buf)
+            FfiConverterFloat.write(value.`bodyYPt`, buf)
+            FfiConverterFloat.write(value.`bodyHPt`, buf)
+            FfiConverterBoolean.write(value.`hfTurned`, buf)
+            FfiConverterOptionalString.write(value.`headerLabel`, buf)
+            FfiConverterOptionalString.write(value.`footerLabel`, buf)
+            FfiConverterBoolean.write(value.`headerSameAsPrev`, buf)
+            FfiConverterBoolean.write(value.`footerSameAsPrev`, buf)
     }
 }
 

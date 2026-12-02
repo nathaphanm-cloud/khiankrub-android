@@ -91,10 +91,30 @@ pub fn specs() -> Vec<CommandSpec> {
                     sec.headers = Default::default();
                 }
             }
+            if let StoryRef::Part(id) = s.sel.focus.story
+                && s.doc.parts.get(&id).is_some_and(|p| p.kind == PartKind::Header)
+            {
+                let back = s.hf_return.take();
+                s.sel = back.unwrap_or_else(|| Selection::caret(s.doc.start_of(StoryRef::Body)));
+            }
             sel_result(s)
         }),
         CommandSpec::new("insert.removeFooter", "Remove Footer", "Insert › Header & Footer › Footer", |s, _| {
             s.doc.last_section.footers = Default::default();
+            for path in s.doc.para_paths(StoryRef::Body) {
+                if s.doc.para(StoryRef::Body, &path).is_some_and(|p| p.section.is_some())
+                    && let Ok(p) = s.doc.para_mut(StoryRef::Body, &path)
+                    && let Some(sec) = p.section.as_mut()
+                {
+                    sec.footers = Default::default();
+                }
+            }
+            if let StoryRef::Part(id) = s.sel.focus.story
+                && s.doc.parts.get(&id).is_some_and(|p| p.kind == PartKind::Footer)
+            {
+                let back = s.hf_return.take();
+                s.sel = back.unwrap_or_else(|| Selection::caret(s.doc.start_of(StoryRef::Body)));
+            }
             sel_result(s)
         }),
         CommandSpec::new("insert.dateTime", "Date & Time", "Insert › Text", date_time).params(r#"{"format"?: "M/d/yyyy", "update"?: bool}"#),

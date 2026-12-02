@@ -31,17 +31,29 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardTab
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.CalendarToday
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.material.icons.filled.Link
+import androidx.compose.material.icons.filled.LinkOff
+import androidx.compose.material.icons.filled.Remove
+import androidx.compose.material.icons.filled.Tag
 import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material.icons.filled.VerticalAlignBottom
+import androidx.compose.material.icons.filled.VerticalAlignTop
+import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -70,6 +82,8 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import uniffi.khiankrub_ffi.HeaderFooterState
+import uniffi.khiankrub_ffi.PageSizeInfo
 import uniffi.khiankrub_ffi.RulerState
 import uniffi.khiankrub_ffi.TabStopInfo
 import java.util.Locale
@@ -177,6 +191,7 @@ private fun DrawScope.drawTabGlyph(
 @Composable
 internal fun HorizontalRulerBar(
     ruler: RulerState,
+    headerFooter: HeaderFooterState,
     displayScale: Float,
     pageLeftInViewportPx: Float,
     darkTheme: Boolean,
@@ -187,6 +202,13 @@ internal fun HorizontalRulerBar(
     onToggleUnit: () -> Unit,
     onInsertTab: () -> Unit,
     onOpenTabsSheet: () -> Unit,
+    onEditHeader: () -> Unit,
+    onEditFooter: () -> Unit,
+    onOpenHeaderFooterSheet: () -> Unit,
+    onCloseHeaderFooter: () -> Unit,
+    onPrevSectionHf: () -> Unit,
+    onNextSectionHf: () -> Unit,
+    onToggleLinkToPrevious: () -> Unit,
     onCloseRuler: () -> Unit,
     onCommitIndents: (leftPt: Float?, rightPt: Float?, firstLinePt: Float?) -> Unit,
     onCommitTabSet: (posPt: Float, align: String, leader: String) -> Unit,
@@ -235,14 +257,28 @@ internal fun HorizontalRulerBar(
         return snapped.coerceIn(minPt, maxPt.coerceAtLeast(minPt))
     }
 
-    val barBg = if (darkTheme) Color(0xFF1A1D24) else Color(0xFFECEFF4)
+    val editingHf = headerFooter.editing && !readOnly
+    val barBg = when {
+        editingHf && darkTheme -> Color(0xFF172338)
+        editingHf -> Color(0xFFE3ECFA)
+        darkTheme -> Color(0xFF1A1D24)
+        else -> Color(0xFFECEFF4)
+    }
     val marginShade = if (darkTheme) Color(0xFF282D38) else Color(0xFFD5DCE6)
     val textBg = if (darkTheme) Color(0xFF2F3542) else Color.White
     val tickColor = if (darkTheme) Color(0xFFA6B0C2) else Color(0xFF526074)
-    val borderColor = if (darkTheme) Color(0xFF394150) else Color(0xFFC5CFDC)
+    val borderColor = when {
+        editingHf && darkTheme -> Color(0xFF334E7A)
+        editingHf -> Color(0xFFB3C7E6)
+        darkTheme -> Color(0xFF394150)
+        else -> Color(0xFFC5CFDC)
+    }
     val handleFill = if (darkTheme) KhianKrubColors.BandGold else KhianKrubColors.BandNavy
     val handleStroke = if (darkTheme) Color(0xFF111827) else Color.White
     val tabColor = if (darkTheme) Color(0xFFF8FAFC) else Color(0xFF0F172A)
+    val chipBg = if (darkTheme) Color(0xFF272D3A) else Color.White
+    val chipText = if (darkTheme) Color(0xFFE2E8F0) else Color(0xFF1E293B)
+    val chipIconTint = if (darkTheme) KhianKrubColors.BandGold else KhianKrubColors.BandNavy
 
     val textPaint = remember(density, darkTheme) {
         Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -258,11 +294,11 @@ internal fun HorizontalRulerBar(
             .fillMaxWidth()
             .background(barBg)
     ) {
-        // Compact Ruler & Tab Controls Strip
+        // Unified Ribbon Strip: Ruler/Tabs + Header & Footer + Page Number controls in ONE compact row
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(34.dp)
+                .height(36.dp)
                 .padding(horizontal = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -275,9 +311,166 @@ internal fun HorizontalRulerBar(
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 if (!readOnly) {
+                    if (editingHf) {
+                        val slotSuffix = when (headerFooter.slot) {
+                            "first" -> "หน้าแรก"
+                            "even" -> "หน้าคู่"
+                            else -> ""
+                        }
+                        val secSuffix = if (headerFooter.sections > 1u) " · ส่วน ${headerFooter.section + 1u}" else ""
+                        val modeText = (if (headerFooter.isHeader) "หัวกระดาษ" else "ท้ายกระดาษ") +
+                            (if (slotSuffix.isNotEmpty()) " ($slotSuffix)" else "") + secSuffix
+
+                        Surface(
+                            shape = RoundedCornerShape(6.dp),
+                            color = KhianKrubColors.BandNavy,
+                            modifier = Modifier.height(26.dp),
+                        ) {
+                            Box(modifier = Modifier.padding(horizontal = 8.dp), contentAlignment = Alignment.Center) {
+                                Text(
+                                    text = modeText,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = KhianKrubColors.BandGold,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                )
+                            }
+                        }
+
+                        Surface(
+                            shape = RoundedCornerShape(6.dp),
+                            color = chipBg,
+                            border = BorderStroke(1.dp, borderColor),
+                            modifier = Modifier
+                                .height(26.dp)
+                                .clickable(onClick = if (headerFooter.isHeader) onEditFooter else onEditHeader),
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                Icon(
+                                    imageVector = if (headerFooter.isHeader) Icons.Default.VerticalAlignBottom else Icons.Default.VerticalAlignTop,
+                                    contentDescription = null,
+                                    tint = chipIconTint,
+                                    modifier = Modifier.size(14.dp),
+                                )
+                                Text(
+                                    text = if (headerFooter.isHeader) "ไปท้ายกระดาษ" else "ไปหัวกระดาษ",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Medium,
+                                    color = chipText,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                )
+                            }
+                        }
+
+                        Surface(
+                            shape = RoundedCornerShape(6.dp),
+                            color = chipBg,
+                            border = BorderStroke(1.dp, borderColor),
+                            modifier = Modifier
+                                .height(26.dp)
+                                .clickable(onClick = onOpenHeaderFooterSheet),
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Tag,
+                                    contentDescription = "เลขหน้าและตั้งค่าหัวท้าย",
+                                    tint = chipIconTint,
+                                    modifier = Modifier.size(14.dp),
+                                )
+                                Text(
+                                    text = "เลขหน้า & ตั้งค่า",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = chipText,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                )
+                            }
+                        }
+
+                        if (headerFooter.sections > 1u) {
+                            if (headerFooter.section > 0u) {
+                                Surface(
+                                    shape = RoundedCornerShape(6.dp),
+                                    color = chipBg,
+                                    border = BorderStroke(1.dp, borderColor),
+                                    modifier = Modifier
+                                        .height(26.dp)
+                                        .clickable(onClick = onPrevSectionHf),
+                                ) {
+                                    Box(modifier = Modifier.padding(horizontal = 7.dp), contentAlignment = Alignment.Center) {
+                                        Text("‹ ส่วนก่อน", style = MaterialTheme.typography.labelSmall, color = chipText, maxLines = 1, softWrap = false)
+                                    }
+                                }
+                            }
+                            if (headerFooter.section + 1u < headerFooter.sections) {
+                                Surface(
+                                    shape = RoundedCornerShape(6.dp),
+                                    color = chipBg,
+                                    border = BorderStroke(1.dp, borderColor),
+                                    modifier = Modifier
+                                        .height(26.dp)
+                                        .clickable(onClick = onNextSectionHf),
+                                ) {
+                                    Box(modifier = Modifier.padding(horizontal = 7.dp), contentAlignment = Alignment.Center) {
+                                        Text("ส่วนถัดไป ›", style = MaterialTheme.typography.labelSmall, color = chipText, maxLines = 1, softWrap = false)
+                                    }
+                                }
+                            }
+                            if (headerFooter.canLink) {
+                                Surface(
+                                    shape = RoundedCornerShape(6.dp),
+                                    color = if (headerFooter.linked) KhianKrubColors.BandNavy else chipBg,
+                                    border = BorderStroke(1.dp, borderColor),
+                                    modifier = Modifier
+                                        .height(26.dp)
+                                        .clickable(onClick = onToggleLinkToPrevious),
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 7.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(3.dp),
+                                    ) {
+                                        Icon(
+                                            imageVector = if (headerFooter.linked) Icons.Default.Link else Icons.Default.LinkOff,
+                                            contentDescription = null,
+                                            tint = if (headerFooter.linked) KhianKrubColors.BandGold else chipIconTint,
+                                            modifier = Modifier.size(13.dp),
+                                        )
+                                        Text(
+                                            text = "เชื่อมส่วนก่อน",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = if (headerFooter.linked) Color.White else chipText,
+                                            maxLines = 1,
+                                            softWrap = false,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        Box(
+                            modifier = Modifier
+                                .width(1.dp)
+                                .height(18.dp)
+                                .background(borderColor)
+                        )
+                    }
+
+                    // Tab & Ruler controls (available in BOTH normal & Header/Footer modes)
                     Surface(
                         shape = RoundedCornerShape(6.dp),
-                        color = if (darkTheme) Color(0xFF272D3A) else Color.White,
+                        color = chipBg,
                         border = BorderStroke(1.dp, borderColor),
                         modifier = Modifier
                             .height(26.dp)
@@ -308,7 +501,7 @@ internal fun HorizontalRulerBar(
                                 text = tabKindThaiLabel(selectedTabKind),
                                 style = MaterialTheme.typography.labelSmall,
                                 fontWeight = FontWeight.Medium,
-                                color = if (darkTheme) Color(0xFFE2E8F0) else Color(0xFF1E293B),
+                                color = chipText,
                                 maxLines = 1,
                                 softWrap = false,
                             )
@@ -317,7 +510,7 @@ internal fun HorizontalRulerBar(
 
                     Surface(
                         shape = RoundedCornerShape(6.dp),
-                        color = if (darkTheme) Color(0xFF272D3A) else Color.White,
+                        color = chipBg,
                         border = BorderStroke(1.dp, borderColor),
                         modifier = Modifier
                             .height(26.dp)
@@ -331,14 +524,14 @@ internal fun HorizontalRulerBar(
                             Icon(
                                 imageVector = Icons.AutoMirrored.Filled.KeyboardTab,
                                 contentDescription = "แทรกแท็บ",
-                                tint = if (darkTheme) KhianKrubColors.BandGold else KhianKrubColors.BandNavy,
+                                tint = chipIconTint,
                                 modifier = Modifier.size(14.dp),
                             )
                             Text(
                                 text = "Tab",
                                 style = MaterialTheme.typography.labelSmall,
                                 fontWeight = FontWeight.SemiBold,
-                                color = if (darkTheme) Color(0xFFE2E8F0) else Color(0xFF1E293B),
+                                color = chipText,
                                 maxLines = 1,
                                 softWrap = false,
                             )
@@ -347,7 +540,7 @@ internal fun HorizontalRulerBar(
 
                     Surface(
                         shape = RoundedCornerShape(6.dp),
-                        color = if (darkTheme) Color(0xFF272D3A) else Color.White,
+                        color = chipBg,
                         border = BorderStroke(1.dp, borderColor),
                         modifier = Modifier
                             .height(26.dp)
@@ -367,10 +560,108 @@ internal fun HorizontalRulerBar(
                             Text(
                                 text = "ตั้งค่าแท็บ",
                                 style = MaterialTheme.typography.labelSmall,
-                                color = if (darkTheme) Color(0xFFE2E8F0) else Color(0xFF1E293B),
+                                color = chipText,
                                 maxLines = 1,
                                 softWrap = false,
                             )
+                        }
+                    }
+
+                    // Normal mode: Header, Footer & Page Number right in the same unified ribbon!
+                    if (!editingHf) {
+                        Box(
+                            modifier = Modifier
+                                .width(1.dp)
+                                .height(18.dp)
+                                .background(borderColor)
+                        )
+
+                        Surface(
+                            shape = RoundedCornerShape(6.dp),
+                            color = chipBg,
+                            border = BorderStroke(1.dp, borderColor),
+                            modifier = Modifier
+                                .height(26.dp)
+                                .clickable(onClick = onEditHeader),
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.VerticalAlignTop,
+                                    contentDescription = "แก้ไขหัวกระดาษ",
+                                    tint = chipIconTint,
+                                    modifier = Modifier.size(14.dp),
+                                )
+                                Text(
+                                    text = "หัวกระดาษ",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = chipText,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                )
+                            }
+                        }
+
+                        Surface(
+                            shape = RoundedCornerShape(6.dp),
+                            color = chipBg,
+                            border = BorderStroke(1.dp, borderColor),
+                            modifier = Modifier
+                                .height(26.dp)
+                                .clickable(onClick = onEditFooter),
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.VerticalAlignBottom,
+                                    contentDescription = "แก้ไขท้ายกระดาษ",
+                                    tint = chipIconTint,
+                                    modifier = Modifier.size(14.dp),
+                                )
+                                Text(
+                                    text = "ท้ายกระดาษ",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = chipText,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                )
+                            }
+                        }
+
+                        Surface(
+                            shape = RoundedCornerShape(6.dp),
+                            color = chipBg,
+                            border = BorderStroke(1.dp, borderColor),
+                            modifier = Modifier
+                                .height(26.dp)
+                                .clickable(onClick = onOpenHeaderFooterSheet),
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Tag,
+                                    contentDescription = "เลขหน้า",
+                                    tint = chipIconTint,
+                                    modifier = Modifier.size(14.dp),
+                                )
+                                Text(
+                                    text = "เลขหน้า",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Medium,
+                                    color = chipText,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                )
+                            }
                         }
                     }
                 } else {
@@ -386,7 +677,7 @@ internal fun HorizontalRulerBar(
 
             Surface(
                 shape = RoundedCornerShape(6.dp),
-                color = if (darkTheme) Color(0xFF272D3A) else Color.White,
+                color = chipBg,
                 border = BorderStroke(1.dp, borderColor),
                 modifier = Modifier
                     .height(26.dp)
@@ -397,23 +688,54 @@ internal fun HorizontalRulerBar(
                         text = if (useCm) "ซม." else "นิ้ว",
                         style = MaterialTheme.typography.labelSmall,
                         fontWeight = FontWeight.SemiBold,
-                        color = if (darkTheme) KhianKrubColors.BandGold else KhianKrubColors.BandNavy,
+                        color = chipIconTint,
                         maxLines = 1,
                         softWrap = false,
                     )
                 }
             }
 
-            IconButton(
-                onClick = onCloseRuler,
-                modifier = Modifier.size(26.dp),
-            ) {
-                Icon(
-                    imageVector = Icons.Default.Close,
-                    contentDescription = "ซ่อนไม้บรรทัด",
-                    tint = tickColor,
-                    modifier = Modifier.size(16.dp),
-                )
+            if (editingHf) {
+                Surface(
+                    shape = RoundedCornerShape(6.dp),
+                    color = KhianKrubColors.BandNavy,
+                    modifier = Modifier
+                        .height(26.dp)
+                        .clickable(onClick = onCloseHeaderFooter),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(3.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Check,
+                            contentDescription = "ปิดหัว/ท้ายกระดาษ",
+                            tint = KhianKrubColors.BandGold,
+                            modifier = Modifier.size(14.dp),
+                        )
+                        Text(
+                            text = "ปิดหัว/ท้าย",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = Color.White,
+                            maxLines = 1,
+                            softWrap = false,
+                        )
+                    }
+                }
+            } else {
+                IconButton(
+                    onClick = onCloseRuler,
+                    modifier = Modifier.size(26.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Close,
+                        contentDescription = "ซ่อนไม้บรรทัด",
+                        tint = tickColor,
+                        modifier = Modifier.size(16.dp),
+                    )
+                }
             }
         }
 
@@ -609,7 +931,6 @@ internal fun HorizontalRulerBar(
                                     curOnCommitTabSet(finalDrag.currentPosPt, finalDrag.align, "none")
                                 }
                             }
-                            null -> {}
                         }
                     }
                 }
@@ -1113,6 +1434,619 @@ internal fun TabsSettingsSheet(
                 }
             }
         }
+        Spacer(Modifier.height(6.dp))
+    }
+}
+
+private fun translateHfLabelToThai(raw: String): String {
+    var out = raw
+        .replace("First Page Header", "หัวกระดาษหน้าแรก")
+        .replace("Even Page Header", "หัวกระดาษหน้าคู่")
+        .replace("Odd Page Header", "หัวกระดาษหน้าคี่")
+        .replace("First Page Footer", "ท้ายกระดาษหน้าแรก")
+        .replace("Even Page Footer", "ท้ายกระดาษหน้าคู่")
+        .replace("Odd Page Footer", "ท้ายกระดาษหน้าคี่")
+        .replace("Header", "หัวกระดาษ")
+        .replace("Footer", "ท้ายกระดาษ")
+    val secRegex = Regex("""-Section (\d+)-""")
+    out = secRegex.replace(out) { m -> "· ส่วนที่ ${m.groupValues[1]}" }
+    return out.trim()
+}
+
+/**
+ * Draws the MS Word / WordCraft dashed Header & Footer boundary lines and Thai badges
+ * ("หัวกระดาษ", "ท้ายกระดาษ", "เหมือนส่วนก่อนหน้า") directly over each page while editing Header/Footer.
+ */
+@Composable
+internal fun HeaderFooterPageOverlay(
+    pageSize: PageSizeInfo,
+    displayScale: Float,
+    darkPage: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    val headerLabel = pageSize.headerLabel ?: return
+    val footerLabel = pageSize.footerLabel ?: return
+    val density = LocalDensity.current
+    val accent = if (darkPage) Color(0xFF60A5FA) else Color(0xFF1D4ED8)
+    val badgeBg = if (darkPage) Color(0xFF1E3A5F) else Color(0xFFDBEAFE)
+    val badgeFg = if (darkPage) Color(0xFFE0F2FE) else Color(0xFF1E3A8A)
+
+    val labelPaint = remember(density, darkPage) {
+        Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            textAlign = Paint.Align.LEFT
+            textSize = with(density) { 10.dp.toPx() }
+            typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+            color = badgeFg.toArgb()
+        }
+    }
+
+    val thaiHeader = remember(headerLabel) { translateHfLabelToThai(headerLabel) }
+    val thaiFooter = remember(footerLabel) { translateHfLabelToThai(footerLabel) }
+    val sameAsPrevText = "เหมือนส่วนก่อนหน้า"
+
+    Canvas(modifier = modifier.fillMaxSize()) {
+        val dash = PathEffect.dashPathEffect(floatArrayOf(8.dp.toPx(), 5.dp.toPx()), 0f)
+        val strokeW = 1.25.dp.toPx()
+        val padH = 6.dp.toPx()
+        val tagH = 18.dp.toPx()
+        val radius = 3.dp.toPx()
+        val fm = labelPaint.fontMetrics
+        val textCenterOffset = -(fm.ascent + fm.descent) / 2f
+
+        fun drawTag(text: String, x: Float, top: Float) {
+            val tw = labelPaint.measureText(text)
+            val w = tw + padH * 2f
+            drawRoundRect(
+                color = badgeBg,
+                topLeft = Offset(x, top),
+                size = Size(w, tagH),
+                cornerRadius = androidx.compose.ui.geometry.CornerRadius(radius, radius),
+            )
+            drawRoundRect(
+                color = accent.copy(alpha = 0.5f),
+                topLeft = Offset(x, top),
+                size = Size(w, tagH),
+                cornerRadius = androidx.compose.ui.geometry.CornerRadius(radius, radius),
+                style = Stroke(width = 0.75.dp.toPx()),
+            )
+            drawContext.canvas.nativeCanvas.drawText(
+                text,
+                x + padH,
+                top + tagH / 2f + textCenterOffset,
+                labelPaint,
+            )
+        }
+
+        if (pageSize.hfTurned) {
+            val hx = ((pageSize.bodyXPt + pageSize.bodyWPt) * displayScale + 4f).coerceIn(4f, size.width - 4f)
+            val fx = (pageSize.bodyXPt * displayScale - 4f).coerceIn(4f, size.width - 4f)
+            drawLine(accent, Offset(hx, 0f), Offset(hx, size.height), strokeWidth = strokeW, pathEffect = dash)
+            drawLine(accent, Offset(fx, 0f), Offset(fx, size.height), strokeWidth = strokeW, pathEffect = dash)
+            val hw = labelPaint.measureText(thaiHeader) + padH * 2f
+            drawTag(thaiHeader, (size.width - hw - 3.dp.toPx()).coerceAtLeast(2.dp.toPx()), 3.dp.toPx())
+            drawTag(thaiFooter, 3.dp.toPx(), 3.dp.toPx())
+        } else {
+            val hy = (pageSize.bodyYPt * displayScale - 3f).coerceIn(tagH + 2f, size.height - 8f)
+            val fy = ((pageSize.bodyYPt + pageSize.bodyHPt) * displayScale + 3f).coerceIn(8f, size.height - tagH - 2f)
+
+            drawLine(accent, Offset(0f, hy), Offset(size.width, hy), strokeWidth = strokeW, pathEffect = dash)
+            drawTag(thaiHeader, 4.dp.toPx(), (hy - tagH - 1.dp.toPx()).coerceAtLeast(2.dp.toPx()))
+            if (pageSize.headerSameAsPrev) {
+                val sw = labelPaint.measureText(sameAsPrevText) + padH * 2f
+                drawTag(sameAsPrevText, (size.width - sw - 4.dp.toPx()).coerceAtLeast(4.dp.toPx()), (hy - tagH - 1.dp.toPx()).coerceAtLeast(2.dp.toPx()))
+            }
+
+            drawLine(accent, Offset(0f, fy), Offset(size.width, fy), strokeWidth = strokeW, pathEffect = dash)
+            drawTag(thaiFooter, 4.dp.toPx(), (fy + 1.dp.toPx()).coerceAtMost(size.height - tagH - 2.dp.toPx()))
+            if (pageSize.footerSameAsPrev) {
+                val sw = labelPaint.measureText(sameAsPrevText) + padH * 2f
+                drawTag(sameAsPrevText, (size.width - sw - 4.dp.toPx()).coerceAtLeast(4.dp.toPx()), (fy + 1.dp.toPx()).coerceAtMost(size.height - tagH - 2.dp.toPx()))
+            }
+        }
+    }
+}
+
+@Composable
+internal fun PageNumberAndHfSheet(
+    hf: HeaderFooterState,
+    activePageIndex: Int,
+    useCm: Boolean,
+    onToggleUnit: () -> Unit,
+    onEditHeader: () -> Unit,
+    onEditFooter: () -> Unit,
+    onCloseHeaderFooter: () -> Unit,
+    onRemoveHeader: () -> Unit,
+    onRemoveFooter: () -> Unit,
+    onInsertPageNumber: (position: String, align: String, format: String?) -> Unit,
+    onInsertDate: () -> Unit,
+    onSetPageNumberFormat: (format: String?, startAt: Int?, continueFromPrev: Boolean) -> Unit,
+    onToggleDifferentFirst: (Boolean) -> Unit,
+    onToggleDifferentOddEven: (Boolean) -> Unit,
+    onToggleHidePageNumberHere: () -> Unit,
+    onToggleLinkToPrevious: () -> Unit,
+    onToggleShowDocumentText: (Boolean) -> Unit,
+    onSetHfPosition: (headerPt: Float?, footerPt: Float?) -> Unit,
+    onClose: () -> Unit,
+) {
+    val unitLabel = if (useCm) "ซม." else "นิ้ว"
+    val stepPt = if (useCm) 0.25f * PT_PER_CM else 0.1f * PT_PER_INCH
+
+    var startInput by remember(hf.pageNumberStart, hf.section) {
+        mutableStateOf((hf.pageNumberStart ?: 1u).toString())
+    }
+    val isRestarting = hf.pageNumberStart != null
+
+    val numberFormats = listOf(
+        "decimal" to "1, 2, 3",
+        "thaiNumbers" to "๑, ๒, ๓",
+        "thaiLetters" to "ก, ข, ค",
+        "lowerRoman" to "i, ii, iii",
+        "upperRoman" to "I, II, III",
+        "lowerLetter" to "a, b, c",
+        "upperLetter" to "A, B, C",
+        "numberInDash" to "- 1 -",
+    )
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(max = 560.dp)
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 16.dp, vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        // Title row
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "หัวกระดาษ / ท้ายกระดาษ และเลขหน้า",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                )
+                val statusSubtitle = if (hf.editing) {
+                    val where = if (hf.isHeader) "กำลังแก้ไขหัวกระดาษ" else "กำลังแก้ไขท้ายกระดาษ"
+                    val sec = if (hf.sections > 1u) " · ส่วนที่ ${hf.section + 1u}/${hf.sections}" else ""
+                    "$where · หน้า ${activePageIndex + 1}$sec"
+                } else {
+                    "หน้า ${activePageIndex + 1} · แตะหัว/ท้ายกระดาษบนหน้าเพื่อแก้ไขได้ทันที"
+                }
+                Text(
+                    text = statusSubtitle,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                TextButton(onClick = onToggleUnit) {
+                    Text(unitLabel, fontWeight = FontWeight.SemiBold)
+                }
+                IconButton(onClick = onClose, modifier = Modifier.size(32.dp)) {
+                    Icon(Icons.Default.Close, contentDescription = "ปิด", modifier = Modifier.size(18.dp))
+                }
+            }
+        }
+
+        // Quick Edit / Close Header & Footer row
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Button(
+                onClick = { onEditHeader(); onClose() },
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = if (hf.editing && hf.isHeader) KhianKrubColors.BandNavy else MaterialTheme.colorScheme.surfaceVariant,
+                    contentColor = if (hf.editing && hf.isHeader) Color.White else MaterialTheme.colorScheme.onSurface,
+                ),
+            ) {
+                Icon(Icons.Default.VerticalAlignTop, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(4.dp))
+                Text("แก้ไขหัวกระดาษ", style = MaterialTheme.typography.labelMedium)
+            }
+            Button(
+                onClick = { onEditFooter(); onClose() },
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = if (hf.editing && !hf.isHeader) KhianKrubColors.BandNavy else MaterialTheme.colorScheme.surfaceVariant,
+                    contentColor = if (hf.editing && !hf.isHeader) Color.White else MaterialTheme.colorScheme.onSurface,
+                ),
+            ) {
+                Icon(Icons.Default.VerticalAlignBottom, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(4.dp))
+                Text("แก้ไขท้ายกระดาษ", style = MaterialTheme.typography.labelMedium)
+            }
+            if (hf.editing) {
+                Button(
+                    onClick = { onCloseHeaderFooter(); onClose() },
+                    colors = ButtonDefaults.buttonColors(containerColor = KhianKrubColors.BandNavy),
+                ) {
+                    Icon(Icons.Default.Check, contentDescription = null, tint = KhianKrubColors.BandGold, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("ปิดหัว/ท้าย", color = Color.White, style = MaterialTheme.typography.labelMedium)
+                }
+            }
+        }
+
+        HorizontalDivider()
+
+        // Section 1: Insert Page Number
+        Text(
+            text = "แทรกเลขหน้า (Insert Page Number)",
+            style = MaterialTheme.typography.labelLarge,
+            fontWeight = FontWeight.SemiBold,
+        )
+        Text("ด้านบนหน้ากระดาษ (หัวกระดาษ)", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            for ((align, label) in listOf("left" to "บน-ซ้าย", "center" to "บน-กลาง", "right" to "บน-ขวา")) {
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant,
+                    modifier = Modifier.clickable { onInsertPageNumber("top", align, null) },
+                ) {
+                    Text(
+                        text = label,
+                        style = MaterialTheme.typography.labelMedium,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                    )
+                }
+            }
+        }
+        Text("ด้านล่างหน้ากระดาษ (ท้ายกระดาษ) และตำแหน่งอื่น", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            for ((align, label) in listOf("left" to "ล่าง-ซ้าย", "center" to "ล่าง-กลาง", "right" to "ล่าง-ขวา")) {
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant,
+                    modifier = Modifier.clickable { onInsertPageNumber("bottom", align, null) },
+                ) {
+                    Text(
+                        text = label,
+                        style = MaterialTheme.typography.labelMedium,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                    )
+                }
+            }
+            Surface(
+                shape = RoundedCornerShape(8.dp),
+                color = KhianKrubColors.BandGold.copy(alpha = 0.22f),
+                modifier = Modifier.clickable { onInsertPageNumber("bottom", "center", "x of y") },
+            ) {
+                Text(
+                    text = "หน้า X จาก Y",
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                )
+            }
+            Surface(
+                shape = RoundedCornerShape(8.dp),
+                color = MaterialTheme.colorScheme.surfaceVariant,
+                modifier = Modifier.clickable { onInsertPageNumber("current", "left", null) },
+            ) {
+                Text(
+                    text = "ณ เคอร์เซอร์",
+                    style = MaterialTheme.typography.labelMedium,
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                )
+            }
+            if (hf.editing) {
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant,
+                    modifier = Modifier.clickable(onClick = onInsertDate),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Icon(Icons.Default.CalendarToday, contentDescription = null, modifier = Modifier.size(14.dp))
+                        Text("วันที่", style = MaterialTheme.typography.labelMedium)
+                    }
+                }
+            }
+        }
+
+        HorizontalDivider()
+
+        // Section 2: Page Number Format & Starting Number
+        Text(
+            text = "รูปแบบตัวเลขและเลขเริ่มต้นของหน้า",
+            style = MaterialTheme.typography.labelLarge,
+            fontWeight = FontWeight.SemiBold,
+        )
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            for ((fmtKey, fmtLabel) in numberFormats) {
+                val active = hf.pageNumberFormat == fmtKey
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = if (active) KhianKrubColors.BandNavy else MaterialTheme.colorScheme.surfaceVariant,
+                    modifier = Modifier.clickable {
+                        onSetPageNumberFormat(fmtKey, null, false)
+                    },
+                ) {
+                    Text(
+                        text = fmtLabel,
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = if (active) FontWeight.Bold else FontWeight.Normal,
+                        color = if (active) Color.White else MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                    )
+                }
+            }
+        }
+
+        // Continue from previous section vs Start At
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Surface(
+                shape = RoundedCornerShape(8.dp),
+                color = if (!isRestarting) KhianKrubColors.BandNavy else MaterialTheme.colorScheme.surfaceVariant,
+                modifier = Modifier
+                    .weight(1f)
+                    .clickable { onSetPageNumberFormat(null, null, true) },
+            ) {
+                Box(modifier = Modifier.padding(vertical = 8.dp), contentAlignment = Alignment.Center) {
+                    Text(
+                        text = "นับต่อจากส่วนก่อน",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = if (!isRestarting) FontWeight.Bold else FontWeight.Normal,
+                        color = if (!isRestarting) Color.White else MaterialTheme.colorScheme.onSurface,
+                    )
+                }
+            }
+            Surface(
+                shape = RoundedCornerShape(8.dp),
+                color = if (isRestarting) KhianKrubColors.BandNavy else MaterialTheme.colorScheme.surfaceVariant,
+                modifier = Modifier
+                    .weight(1f)
+                    .clickable {
+                        val n = startInput.trim().toIntOrNull()?.coerceIn(0, 100000) ?: 1
+                        startInput = n.toString()
+                        onSetPageNumberFormat(null, n, false)
+                    },
+            ) {
+                Box(modifier = Modifier.padding(vertical = 8.dp), contentAlignment = Alignment.Center) {
+                    Text(
+                        text = if (isRestarting) "เริ่มที่เลข ${hf.pageNumberStart}" else "กำหนดเลขเริ่มต้น",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = if (isRestarting) FontWeight.Bold else FontWeight.Normal,
+                        color = if (isRestarting) Color.White else MaterialTheme.colorScheme.onSurface,
+                    )
+                }
+            }
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            IconButton(
+                onClick = {
+                    val cur = (startInput.trim().toIntOrNull() ?: (hf.pageNumberStart?.toInt() ?: 1))
+                    val next = (cur - 1).coerceAtLeast(0)
+                    startInput = next.toString()
+                    onSetPageNumberFormat(null, next, false)
+                },
+                modifier = Modifier.size(36.dp),
+            ) {
+                Icon(Icons.Default.Remove, contentDescription = "ลดเลขเริ่ม")
+            }
+            OutlinedTextField(
+                value = startInput,
+                onValueChange = { raw -> startInput = raw.filter { it.isDigit() }.take(6) },
+                label = { Text("เริ่มที่เลข") },
+                singleLine = true,
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                modifier = Modifier.weight(1f),
+            )
+            IconButton(
+                onClick = {
+                    val cur = (startInput.trim().toIntOrNull() ?: (hf.pageNumberStart?.toInt() ?: 1))
+                    val next = (cur + 1).coerceAtMost(100000)
+                    startInput = next.toString()
+                    onSetPageNumberFormat(null, next, false)
+                },
+                modifier = Modifier.size(36.dp),
+            ) {
+                Icon(Icons.Default.Add, contentDescription = "เพิ่มเลขเริ่ม")
+            }
+            Button(
+                onClick = {
+                    val n = startInput.trim().toIntOrNull()?.coerceIn(0, 100000) ?: 1
+                    startInput = n.toString()
+                    onSetPageNumberFormat(null, n, false)
+                },
+                colors = ButtonDefaults.buttonColors(containerColor = KhianKrubColors.BandNavy),
+            ) {
+                Text("ตั้งค่า")
+            }
+        }
+
+        HorizontalDivider()
+
+        // Section 3: Header & Footer Options
+        Text(
+            text = "ตัวเลือกหัวกระดาษและท้ายกระดาษ",
+            style = MaterialTheme.typography.labelLarge,
+            fontWeight = FontWeight.SemiBold,
+        )
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text("หน้าแรกต่างกัน (Different First Page)", style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Medium)
+                Text("ซ่อนหรือกำหนดหัว/ท้ายและเลขหน้าของหน้าแรกแยกต่างหาก", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            Switch(checked = hf.differentFirst, onCheckedChange = onToggleDifferentFirst)
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text("หน้าคู่และหน้าคี่ต่างกัน (Odd & Even)", style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Medium)
+                Text("แยกหัว/ท้ายกระดาษระหว่างหน้าเลขคู่และหน้าเลขคี่", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            Switch(checked = hf.differentOddEven, onCheckedChange = onToggleDifferentOddEven)
+        }
+
+        if (hf.pageNumberState != "none") {
+            val isHiddenHere = hf.pageNumberState == "hidden"
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("ซ่อนเลขหน้าในหน้านี้ (หน้า ${activePageIndex + 1})", style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Medium)
+                    Text("เหมาะสำหรับหน้าแรกของบท (เลขหน้าถัดไปนับต่ออัตโนมัติ)", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                Switch(checked = isHiddenHere, onCheckedChange = { onToggleHidePageNumberHere() })
+            }
+        }
+
+        if (hf.canLink) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("เชื่อมกับส่วนก่อนหน้า (Link to Previous)", style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Medium)
+                    Text("ปิดเพื่อแยกหัว/ท้ายของส่วนที่ ${hf.section + 1u} เป็นอิสระ", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                Switch(checked = hf.linked, onCheckedChange = { onToggleLinkToPrevious() })
+            }
+        }
+
+        if (hf.editing) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Row(
+                    modifier = Modifier.weight(1f),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Icon(
+                        imageVector = if (hf.showDocumentText) Icons.Default.Visibility else Icons.Default.VisibilityOff,
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp),
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Text("แสดงเนื้อหาหลักขณะแก้ไข", style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Medium)
+                }
+                Switch(checked = hf.showDocumentText, onCheckedChange = onToggleShowDocumentText)
+            }
+        }
+
+        HorizontalDivider()
+
+        // Section 4: Header/Footer Distance from Paper Edge
+        Text(
+            text = "ระยะห่างจากขอบกระดาษ",
+            style = MaterialTheme.typography.labelLarge,
+            fontWeight = FontWeight.SemiBold,
+        )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Text("หัวกระดาษจากขอบบน: ${formatRulerLength(hf.headerFromTopPt, useCm)}", style = MaterialTheme.typography.bodySmall)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                IconButton(
+                    onClick = { onSetHfPosition((hf.headerFromTopPt - stepPt).coerceAtLeast(0f), null) },
+                    modifier = Modifier.size(32.dp),
+                ) {
+                    Icon(Icons.Default.Remove, contentDescription = "ลดระยะหัวกระดาษ", modifier = Modifier.size(18.dp))
+                }
+                IconButton(
+                    onClick = { onSetHfPosition((hf.headerFromTopPt + stepPt).coerceAtMost(300f), null) },
+                    modifier = Modifier.size(32.dp),
+                ) {
+                    Icon(Icons.Default.Add, contentDescription = "เพิ่มระยะหัวกระดาษ", modifier = Modifier.size(18.dp))
+                }
+            }
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Text("ท้ายกระดาษจากขอบล่าง: ${formatRulerLength(hf.footerFromBottomPt, useCm)}", style = MaterialTheme.typography.bodySmall)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                IconButton(
+                    onClick = { onSetHfPosition(null, (hf.footerFromBottomPt - stepPt).coerceAtLeast(0f)) },
+                    modifier = Modifier.size(32.dp),
+                ) {
+                    Icon(Icons.Default.Remove, contentDescription = "ลดระยะท้ายกระดาษ", modifier = Modifier.size(18.dp))
+                }
+                IconButton(
+                    onClick = { onSetHfPosition(null, (hf.footerFromBottomPt + stepPt).coerceAtMost(300f)) },
+                    modifier = Modifier.size(32.dp),
+                ) {
+                    Icon(Icons.Default.Add, contentDescription = "เพิ่มระยะท้ายกระดาษ", modifier = Modifier.size(18.dp))
+                }
+            }
+        }
+
+        HorizontalDivider()
+
+        // Section 5: Remove Header / Footer
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            OutlinedButton(
+                onClick = onRemoveHeader,
+                modifier = Modifier.weight(1f),
+            ) {
+                Icon(Icons.Default.DeleteOutline, contentDescription = null, tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(4.dp))
+                Text("ลบหัวกระดาษ", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.labelMedium)
+            }
+            OutlinedButton(
+                onClick = onRemoveFooter,
+                modifier = Modifier.weight(1f),
+            ) {
+                Icon(Icons.Default.DeleteOutline, contentDescription = null, tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(4.dp))
+                Text("ลบท้ายกระดาษ", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.labelMedium)
+            }
+        }
+
         Spacer(Modifier.height(6.dp))
     }
 }
