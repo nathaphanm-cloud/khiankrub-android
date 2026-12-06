@@ -103,6 +103,8 @@ internal class SessionViewModel : ViewModel() {
     var editorDarkPage by mutableStateOf(false)
     var editorIsViewOnly by mutableStateOf(false)
     var hasHandledInitialIntent: Boolean = false
+    var exitEditorAfterSave by mutableStateOf(false)
+    var isSavingDocument by mutableStateOf(false)
 
     override fun onCleared() {
         runCatching { activeSession?.close() }
@@ -176,9 +178,11 @@ class MainActivity : ComponentActivity() {
     private val saveAsLauncher = registerForActivityResult(
         CreateDocumentInDownloads("application/vnd.openxmlformats-officedocument.wordprocessingml.document")
     ) { uri ->
+        val shouldExit = vm.exitEditorAfterSave
+        vm.exitEditorAfterSave = false
         if (uri != null) {
             val name = DocumentStorage.resolveDisplayName(this, uri)
-            saveSessionToUri(uri, name, isNewlyCreated = true)
+            saveSessionToUri(uri, name, isNewlyCreated = true, exitHomeOnSuccess = shouldExit)
         }
     }
 
@@ -263,12 +267,14 @@ class MainActivity : ComponentActivity() {
 
         setContent {
             KhianKrubTheme {
-                BackHandler(enabled = currentScreen != Screen.HOME && fileLoadingState == null) {
-                    when (currentScreen) {
-                        Screen.LICENSES -> currentScreen = if (activeSession != null) Screen.EDITOR else Screen.HOME
-                        Screen.EDITOR -> currentScreen = Screen.HOME
-                        Screen.HOME -> {}
-                    }
+                // Only handle system Back for Licenses and while blocking mid-load/mid-save.
+                // Screen.EDITOR owns its own BackHandler so Android Back / swipe-back ALWAYS
+                // checks for unsaved changes before leaving the editor.
+                BackHandler(enabled = currentScreen == Screen.LICENSES && fileLoadingState == null) {
+                    currentScreen = if (activeSession != null) Screen.EDITOR else Screen.HOME
+                }
+                BackHandler(enabled = fileLoadingState != null || vm.isSavingDocument) {
+                    // Ignore back while opening or saving a document
                 }
 
                 Box(modifier = Modifier.fillMaxSize()) {
@@ -322,19 +328,33 @@ class MainActivity : ComponentActivity() {
                                     documentTitle = activeDocName,
                                     initialState = initSt,
                                     onBackHome = {
+                                        vm.exitEditorAfterSave = false
                                         currentScreen = Screen.HOME
                                         recoveryDraft = DocumentStorage.loadRecoveryDraft(this@MainActivity)
                                     },
                                     onSave = {
+                                        vm.exitEditorAfterSave = false
                                         val target = activeSaveUri
                                         if (target != null && activeDocName.endsWith(".docx", ignoreCase = true)) {
-                                            saveSessionToUri(target, activeDocName)
+                                            saveSessionToUri(target, activeDocName, exitHomeOnSuccess = false)
                                         } else {
                                             val suggested = activeDocName.substringBeforeLast('.') + ".docx"
                                             saveAsLauncher.launch(suggested)
                                         }
                                     },
+                                    onSaveAndExit = {
+                                        val target = activeSaveUri
+                                        if (target != null && activeDocName.endsWith(".docx", ignoreCase = true)) {
+                                            saveSessionToUri(target, activeDocName, exitHomeOnSuccess = true)
+                                        } else {
+                                            vm.exitEditorAfterSave = true
+                                            val suggested = activeDocName.substringBeforeLast('.') + ".docx"
+                                            saveAsLauncher.launch(suggested)
+                                        }
+                                    },
+                                    isSaving = vm.isSavingDocument,
                                     onSaveAs = {
+                                        vm.exitEditorAfterSave = false
                                         val suggested = activeDocName.substringBeforeLast('.') + ".docx"
                                         saveAsLauncher.launch(suggested)
                                     },
@@ -354,12 +374,12 @@ class MainActivity : ComponentActivity() {
                                         lifecycleScope.launch {
                                             runCatching {
                                                 val name = activeDocName.substringBeforeLast('.') + ".docx"
-                                                val bytes = withContext(Dispatchers.Default) { s.saveBytes(name) }
+                                                val serialized = withContext(Dispatchers.Default) { s.serializeDocument(name) }
                                                 DocumentStorage.shareBytes(
                                                     this@MainActivity,
                                                     name,
                                                     "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-                                                    bytes,
+                                                    serialized.bytes,
                                                 )
                                             }.onFailure { err -> toast("แชร์ไม่สำเร็จ: ${err.message}") }
                                         }
@@ -525,6 +545,22 @@ class MainActivity : ComponentActivity() {
                                 }
                             },
                         )
+                    }
+                }
+            }
+        }
+    }
+
+    override fun onStop() {
+        super.onStop()
+        val s = activeSession
+        val docName = activeDocName
+        if (currentScreen == Screen.EDITOR && s != null) {
+            lifecycleScope.launch(Dispatchers.Default) {
+                runCatching {
+                    if (s.getState().dirty) {
+                        val bytes = s.saveRecoveryBytes()
+                        DocumentStorage.saveRecoveryDraft(applicationContext, docName, bytes)
                     }
                 }
             }
@@ -702,8 +738,14 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun saveSessionToUri(uri: Uri, name: String, isNewlyCreated: Boolean = false) {
+    private fun saveSessionToUri(
+        uri: Uri,
+        name: String,
+        isNewlyCreated: Boolean = false,
+        exitHomeOnSuccess: Boolean = false,
+    ) {
         val s = activeSession ?: return
+        if (vm.isSavingDocument) return
         val formatName = if (
             name.endsWith(".docx", ignoreCase = true) ||
             name.endsWith(".odt", ignoreCase = true) ||
@@ -722,19 +764,22 @@ class MainActivity : ComponentActivity() {
             formatName.endsWith(".md", ignoreCase = true) -> "text/markdown"
             else -> "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
         }
+        vm.isSavingDocument = true
         lifecycleScope.launch {
             runCatching {
-                val bytes = withContext(Dispatchers.Default) { s.saveBytes(formatName) }
+                val serialized = withContext(Dispatchers.Default) { s.serializeDocument(formatName) }
                 val effectiveUri = DocumentStorage.writeUriBytes(
                     this@MainActivity,
                     uri,
-                    bytes,
+                    serialized.bytes,
                     mimeType = mimeType,
                     isNewlyCreated = isNewlyCreated,
                 )
                 val finalName = DocumentStorage.resolveDisplayName(this@MainActivity, effectiveUri)
-                Triple(effectiveUri, finalName, withContext(Dispatchers.Default) { s.getState() })
+                val confirmedState = withContext(Dispatchers.Default) { s.confirmSaved(finalName, serialized.rev) }
+                Triple(effectiveUri, finalName, confirmedState)
             }.onSuccess { (effectiveUri, finalName, st) ->
+                vm.isSavingDocument = false
                 activeDocName = finalName
                 activeSaveUri = effectiveUri
                 activeEditorState = st
@@ -744,7 +789,11 @@ class MainActivity : ComponentActivity() {
                 DocumentStorage.discardRecoveryDraft(this@MainActivity)
                 recoveryDraft = null
                 toast("บันทึก \"$finalName\" แล้ว")
+                if (exitHomeOnSuccess) {
+                    currentScreen = Screen.HOME
+                }
             }.onFailure { err ->
+                vm.isSavingDocument = false
                 if (isNewlyCreated) {
                     runCatching { DocumentsContract.deleteDocument(contentResolver, uri) }
                 }

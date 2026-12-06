@@ -106,6 +106,8 @@ import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.ZoomIn
 import androidx.compose.material.icons.filled.ZoomOut
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -398,6 +400,8 @@ fun DocumentEditorScreen(
     initialState: EditorState,
     onBackHome: () -> Unit,
     onSave: () -> Unit,
+    onSaveAndExit: () -> Unit,
+    isSaving: Boolean = false,
     onSaveAs: () -> Unit,
     onExportPdf: () -> Unit,
     onPrint: () -> Unit,
@@ -1084,11 +1088,42 @@ fun DocumentEditorScreen(
         }
     }
 
-    BackHandler(enabled = mouseContextMenu != null || activeSheet != ActiveSheet.NONE || state.headerFooter.editing) {
+    fun requestBackHome() {
+        if (isSaving) return
+        imeView?.flushComposingNow()
+        if (state.dirty || hasPendingEdits()) {
+            imeView?.hideKeyboard()
+            showDiscardDialog = true
+            return
+        }
+        scope.launch(sessionDispatcher) {
+            val (drainedSt, acked) = drainEditQueueOnWorker()
+            val latest = drainedSt ?: runCatching { session.getState() }.getOrNull()
+            if (latest != null) {
+                commitStateAtomically(latest, ackedImeOps = acked, forceImeRestart = false)
+            }
+            withContext(Dispatchers.Main.immediate) {
+                if (latest?.dirty == true) {
+                    imeView?.hideKeyboard()
+                    showDiscardDialog = true
+                } else {
+                    onBackHome()
+                }
+            }
+        }
+    }
+
+    // ALWAYS intercept Android system Back / swipe-back inside the editor so unsaved edits
+    // are never discarded silently without asking the user first.
+    BackHandler(enabled = true) {
         when {
+            showDiscardDialog -> showDiscardDialog = false
+            showInfoDialog -> showInfoDialog = false
             mouseContextMenu != null -> mouseContextMenu = null
             activeSheet != ActiveSheet.NONE -> activeSheet = ActiveSheet.NONE
+            showFindBar -> showFindBar = false
             state.headerFooter.editing -> runCmd("insert.closeHeader", messageOnError = false)
+            else -> requestBackHome()
         }
     }
 
@@ -1105,10 +1140,7 @@ fun DocumentEditorScreen(
                         actionIconContentColor = Color.White,
                     ),
                     navigationIcon = {
-                        IconButton(onClick = {
-                            imeView?.flushComposingNow()
-                            if (state.dirty || hasPendingEdits()) showDiscardDialog = true else onBackHome()
-                        }) {
+                        IconButton(onClick = { requestBackHome() }) {
                             Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "กลับ")
                         }
                     },
@@ -2954,23 +2986,42 @@ fun DocumentEditorScreen(
     if (showDiscardDialog) {
         AlertDialog(
             onDismissRequest = { showDiscardDialog = false },
-            title = { Text("มีการแก้ไขที่ยังไม่ได้บันทึก") },
-            text = { Text("ต้องการบันทึกเอกสาร \"$documentTitle\" ก่อนออกหรือไม่?") },
+            icon = {
+                Icon(
+                    imageVector = Icons.Default.Save,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                )
+            },
+            title = {
+                Text(
+                    text = "ยังไม่ได้บันทึกการแก้ไข",
+                    fontWeight = FontWeight.Bold,
+                )
+            },
+            text = {
+                Text(
+                    text = "เอกสาร \"$documentTitle\" มีการแก้ไขที่ยังไม่ได้บันทึก ต้องการบันทึกก่อนกลับหน้าหลักหรือไม่?",
+                )
+            },
             confirmButton = {
-                TextButton(onClick = {
-                    showDiscardDialog = false
-                    flushThenRun {
-                        onSave()
-                        onBackHome()
-                    }
-                }) {
-                    Text("บันทึก")
+                Button(
+                    onClick = {
+                        showDiscardDialog = false
+                        flushThenRun { onSaveAndExit() }
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = KhianKrubColors.BandNavy),
+                ) {
+                    Text("บันทึกและออก", color = Color.White, fontWeight = FontWeight.SemiBold)
                 }
             },
             dismissButton = {
-                Row {
-                    TextButton(onClick = { showDiscardDialog = false; onBackHome() }) {
-                        Text("ไม่บันทึก", color = MaterialTheme.colorScheme.error)
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    TextButton(onClick = {
+                        showDiscardDialog = false
+                        onBackHome()
+                    }) {
+                        Text("ไม่บันทึก", color = MaterialTheme.colorScheme.error, fontWeight = FontWeight.SemiBold)
                     }
                     TextButton(onClick = { showDiscardDialog = false }) {
                         Text("ยกเลิก")

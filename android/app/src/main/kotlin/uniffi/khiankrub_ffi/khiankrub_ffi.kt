@@ -745,6 +745,8 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_khiankrub_ffi_checksum_method_documentsession_commit_text(
     ): Int
+    external fun uniffi_khiankrub_ffi_checksum_method_documentsession_confirm_saved(
+    ): Int
     external fun uniffi_khiankrub_ffi_checksum_method_documentsession_delete_surrounding(
     ): Int
     external fun uniffi_khiankrub_ffi_checksum_method_documentsession_double_tap_at(
@@ -791,6 +793,8 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_khiankrub_ffi_checksum_method_documentsession_select_word_at(
     ): Int
+    external fun uniffi_khiankrub_ffi_checksum_method_documentsession_serialize_document(
+    ): Int
     external fun uniffi_khiankrub_ffi_checksum_method_documentsession_set_composing_text(
     ): Int
     external fun uniffi_khiankrub_ffi_checksum_method_documentsession_tap_at(
@@ -835,6 +839,8 @@ internal object UniffiLib {
     external fun uniffi_khiankrub_ffi_fn_method_documentsession_begin_selection_drag(`ptr`: Long,`isStartHandle`: Byte,uniffi_out_err: Pointer, 
     ): Unit
     external fun uniffi_khiankrub_ffi_fn_method_documentsession_commit_text(`ptr`: Long,`text`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
+    external fun uniffi_khiankrub_ffi_fn_method_documentsession_confirm_saved(`ptr`: Long,`fileName`: RustBuffer.ByValue,`savedRev`: Long,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
     external fun uniffi_khiankrub_ffi_fn_method_documentsession_delete_surrounding(`ptr`: Long,`beforeChars`: Int,`afterChars`: Int,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
@@ -881,6 +887,8 @@ internal object UniffiLib {
     external fun uniffi_khiankrub_ffi_fn_method_documentsession_save_recovery_bytes(`ptr`: Long,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
     external fun uniffi_khiankrub_ffi_fn_method_documentsession_select_word_at(`ptr`: Long,`pageIndex`: Int,`xPt`: Float,`yPt`: Float,uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
+    external fun uniffi_khiankrub_ffi_fn_method_documentsession_serialize_document(`ptr`: Long,`fileName`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
     external fun uniffi_khiankrub_ffi_fn_method_documentsession_set_composing_text(`ptr`: Long,`text`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
@@ -1027,6 +1035,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_khiankrub_ffi_checksum_method_documentsession_commit_text() and 0xFFFF) != 60592) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if ((lib.uniffi_khiankrub_ffi_checksum_method_documentsession_confirm_saved() and 0xFFFF) != 16386) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if ((lib.uniffi_khiankrub_ffi_checksum_method_documentsession_delete_surrounding() and 0xFFFF) != 35928) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
@@ -1094,6 +1105,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_khiankrub_ffi_checksum_method_documentsession_select_word_at() and 0xFFFF) != 17373) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_khiankrub_ffi_checksum_method_documentsession_serialize_document() and 0xFFFF) != 26390) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_khiankrub_ffi_checksum_method_documentsession_set_composing_text() and 0xFFFF) != 28743) {
@@ -1566,6 +1580,12 @@ public interface DocumentSessionInterface {
     
     fun `commitText`(`text`: kotlin.String): EditorState
     
+    /**
+     * Marks the session clean after Android finishes writing `saved_rev` to storage.
+     * If the user edited the document while saving was in flight (`rev != saved_rev`), `dirty` stays `true`.
+     */
+    fun `confirmSaved`(`fileName`: kotlin.String, `savedRev`: kotlin.ULong): EditorState
+    
     fun `deleteSurrounding`(`beforeChars`: kotlin.UInt, `afterChars`: kotlin.UInt): EditorState
     
     fun `doubleTapAt`(`pageIndex`: kotlin.UInt, `xPt`: kotlin.Float, `yPt`: kotlin.Float, `allowHfToggle`: kotlin.Boolean): EditorState
@@ -1620,6 +1640,12 @@ public interface DocumentSessionInterface {
     fun `saveRecoveryBytes`(): kotlin.ByteArray
     
     fun `selectWordAt`(`pageIndex`: kotlin.UInt, `xPt`: kotlin.Float, `yPt`: kotlin.Float): EditorState
+    
+    /**
+     * Serializes the document without clearing `dirty`. Call [`Self::confirm_saved`] only after
+     * Android confirms the bytes were written to disk (and never when merely sharing a copy).
+     */
+    fun `serializeDocument`(`fileName`: kotlin.String): SerializedDocument
     
     fun `setComposingText`(`text`: kotlin.String): EditorState
     
@@ -1795,6 +1821,26 @@ open class DocumentSession: Disposable, AutoCloseable, DocumentSessionInterface
         it,
         
         FfiConverterString.lower(`text`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * Marks the session clean after Android finishes writing `saved_rev` to storage.
+     * If the user edited the document while saving was in flight (`rev != saved_rev`), `dirty` stays `true`.
+     */
+    @Throws(KhianKrubException::class)override fun `confirmSaved`(`fileName`: kotlin.String, `savedRev`: kotlin.ULong): EditorState {
+            return FfiConverterTypeEditorState.lift(
+    callWithHandle {
+    uniffiRustCallWithError(KhianKrubException) { _status ->
+    UniffiLib.uniffi_khiankrub_ffi_fn_method_documentsession_confirm_saved(
+        it,
+        
+        FfiConverterString.lower(`fileName`),
+        FfiConverterULong.lower(`savedRev`),_status)
 }
     }
     )
@@ -2166,6 +2212,25 @@ open class DocumentSession: Disposable, AutoCloseable, DocumentSessionInterface
         FfiConverterUInt.lower(`pageIndex`),
         FfiConverterFloat.lower(`xPt`),
         FfiConverterFloat.lower(`yPt`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * Serializes the document without clearing `dirty`. Call [`Self::confirm_saved`] only after
+     * Android confirms the bytes were written to disk (and never when merely sharing a copy).
+     */
+    @Throws(KhianKrubException::class)override fun `serializeDocument`(`fileName`: kotlin.String): SerializedDocument {
+            return FfiConverterTypeSerializedDocument.lift(
+    callWithHandle {
+    uniffiRustCallWithError(KhianKrubException) { _status ->
+    UniffiLib.uniffi_khiankrub_ffi_fn_method_documentsession_serialize_document(
+        it,
+        
+        FfiConverterString.lower(`fileName`),_status)
 }
     }
     )
@@ -3186,6 +3251,44 @@ public object FfiConverterTypeSelectedObjectInfo: FfiConverterRustBuffer<Selecte
             FfiConverterBoolean.write(value.`isFloating`, buf)
             FfiConverterBoolean.write(value.`canResize`, buf)
             FfiConverterString.write(value.`wrap`, buf)
+    }
+}
+
+
+
+data class SerializedDocument (
+    var `bytes`: kotlin.ByteArray
+    , 
+    var `rev`: kotlin.ULong
+    
+){
+    
+
+    
+
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeSerializedDocument: FfiConverterRustBuffer<SerializedDocument> {
+    override fun read(buf: ByteBuffer): SerializedDocument {
+        return SerializedDocument(
+            FfiConverterByteArray.read(buf),
+            FfiConverterULong.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: SerializedDocument) = (
+            FfiConverterByteArray.allocationSize(value.`bytes`) +
+            FfiConverterULong.allocationSize(value.`rev`)
+    )
+
+    override fun write(value: SerializedDocument, buf: ByteBuffer) {
+            FfiConverterByteArray.write(value.`bytes`, buf)
+            FfiConverterULong.write(value.`rev`, buf)
     }
 }
 

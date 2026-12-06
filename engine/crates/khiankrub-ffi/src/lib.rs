@@ -283,6 +283,12 @@ pub struct SearchResult {
     pub current_index: u32,
 }
 
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct SerializedDocument {
+    pub bytes: Vec<u8>,
+    pub rev: u64,
+}
+
 /// Initializes bundled fonts (`TH Sarabun New`, Google Fonts) and starts scanning Android system fonts.
 /// Safe to call multiple times; font blobs are loaded only on the first call or whenever new fonts are added.
 #[uniffi::export]
@@ -1311,8 +1317,10 @@ impl DocumentSession {
         }))
     }
 
-    pub fn save_bytes(&self, file_name: String) -> Result<Vec<u8>, KhianKrubError> {
-        let (doc, pw, saved_rev) = {
+    /// Serializes the document without clearing `dirty`. Call [`Self::confirm_saved`] only after
+    /// Android confirms the bytes were written to disk (and never when merely sharing a copy).
+    pub fn serialize_document(&self, file_name: String) -> Result<SerializedDocument, KhianKrubError> {
+        let (doc, pw, rev) = {
             let mut guard = self.inner.lock().map_err(|_| KhianKrubError::failed("session lock poisoned"))?;
             guard.session.stamp_save();
             let pw = guard.session.password.as_ref().map(|p| p.as_str().to_string());
@@ -1320,15 +1328,33 @@ impl DocumentSession {
         };
         let bytes = io::save_bytes_with(&file_name, &doc, pw.as_deref(), &ExportOptions::default())
             .map_err(KhianKrubError::failed)?;
+        Ok(SerializedDocument { bytes, rev })
+    }
+
+    /// Marks the session clean after Android finishes writing `saved_rev` to storage.
+    /// If the user edited the document while saving was in flight (`rev != saved_rev`), `dirty` stays `true`.
+    pub fn confirm_saved(&self, file_name: String, saved_rev: u64) -> Result<EditorState, KhianKrubError> {
+        let mut guard = self.inner.lock().map_err(|_| KhianKrubError::failed("session lock poisoned"))?;
+        if guard.session.rev() == saved_rev {
+            guard.session.dirty = false;
+        }
+        if io::is_word_package(file_name.rsplit('.').next().unwrap_or("")) {
+            guard.session.file_name = Some(file_name);
+        }
+        Ok(self.finish_state(&mut guard))
+    }
+
+    pub fn save_bytes(&self, file_name: String) -> Result<Vec<u8>, KhianKrubError> {
+        let serialized = self.serialize_document(file_name.clone())?;
         if io::is_word_package(file_name.rsplit('.').next().unwrap_or(""))
             && let Ok(mut guard) = self.inner.lock()
         {
-            if guard.session.rev() == saved_rev {
+            if guard.session.rev() == serialized.rev {
                 guard.session.dirty = false;
             }
             guard.session.file_name = Some(file_name);
         }
-        Ok(bytes)
+        Ok(serialized.bytes)
     }
 
     pub fn save_recovery_bytes(&self) -> Result<Vec<u8>, KhianKrubError> {
@@ -2635,6 +2661,31 @@ mod tests {
 
         let st_kn = doc.run_command("para.keepNext".into(), json!({"value": true}).to_string()).unwrap();
         assert!(st_kn.keep_next);
+    }
+
+    #[test]
+    fn dirty_flag_stays_set_across_share_and_clears_only_on_confirmed_save() {
+        let doc = DocumentSession::new_thai_blank();
+        assert!(!doc.get_state().unwrap().dirty);
+
+        let st_edit = doc.commit_text("ทดสอบเตือนก่อนออก".into()).unwrap();
+        assert!(st_edit.dirty);
+
+        // Serializing (for Share or prior to disk write) must NOT clear dirty.
+        let ser1 = doc.serialize_document("draft.docx".into()).unwrap();
+        assert!(!ser1.bytes.is_empty());
+        assert!(doc.get_state().unwrap().dirty);
+
+        // Concurrent edit invalidates ser1.rev -> confirm_saved with stale rev must keep dirty = true.
+        let st_edit2 = doc.commit_text(" เพิ่มเติม".into()).unwrap();
+        assert_ne!(st_edit2.rev, ser1.rev);
+        let st_stale = doc.confirm_saved("draft.docx".into(), ser1.rev).unwrap();
+        assert!(st_stale.dirty, "stale rev must not clear dirty flag");
+
+        // Fresh serialize + confirm_saved clears dirty.
+        let ser2 = doc.serialize_document("draft.docx".into()).unwrap();
+        let st_saved = doc.confirm_saved("draft.docx".into(), ser2.rev).unwrap();
+        assert!(!st_saved.dirty, "confirmed save at current rev must clear dirty flag");
     }
 }
 
