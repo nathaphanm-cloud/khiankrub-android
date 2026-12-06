@@ -31,10 +31,10 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.automirrored.filled.LastPage
 import androidx.compose.material.icons.filled.FirstPage
-import androidx.compose.material.icons.filled.KeyboardArrowLeft
-import androidx.compose.material.icons.filled.KeyboardArrowRight
-import androidx.compose.material.icons.filled.LastPage
 import androidx.compose.material.icons.filled.UnfoldMore
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -49,7 +49,6 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -73,7 +72,6 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import uniffi.khiankrub_ffi.PageSizeInfo
 import kotlin.math.abs
@@ -213,7 +211,6 @@ internal fun DocumentFastScrollbarOverlay(
     var isDragging by remember { mutableStateOf(false) }
     var dragFraction by remember { mutableFloatStateOf(0f) }
     var dragTargetPageIdx by remember { mutableIntStateOf(0) }
-    var showBubble by remember { mutableStateOf(false) }
 
     val canScroll by remember(pages.size) {
         derivedStateOf {
@@ -234,25 +231,15 @@ internal fun DocumentFastScrollbarOverlay(
         }
     }
 
-    val viewedPageIdx by remember(pages.size) {
-        derivedStateOf { computeViewedPageIndex(listState, pages.size) }
-    }
-
-    // Keep the page badge briefly visible while scrolling or after releasing the drag handle.
-    LaunchedEffect(isDragging, listState.isScrollInProgress) {
-        if (isDragging || listState.isScrollInProgress) {
-            showBubble = true
-        } else if (showBubble) {
-            delay(1800L)
-            showBubble = false
-        }
-    }
-
     if (!canScroll) return
 
     val activeFraction = if (isDragging) dragFraction else listFraction
     val activeAlpha by animateFloatAsState(
-        targetValue = if (isDragging || listState.isScrollInProgress || showBubble) 1f else 0.56f,
+        targetValue = when {
+            isDragging -> 1f
+            listState.isScrollInProgress -> 0.72f
+            else -> 0.48f
+        },
         animationSpec = tween(durationMillis = 180),
         label = "fastScrollAlpha",
     )
@@ -263,7 +250,7 @@ internal fun DocumentFastScrollbarOverlay(
         .coerceIn(trackTopPadPx, (overlayHeightPx.toFloat() - trackBottomPadPx - bubbleHeightPx).coerceAtLeast(trackTopPadPx))
         .roundToInt()
 
-    val displayedPage = ((if (isDragging) dragTargetPageIdx else viewedPageIdx) + 1).coerceIn(1, pages.size.coerceAtLeast(1))
+    val displayedPage = (dragTargetPageIdx + 1).coerceIn(1, pages.size.coerceAtLeast(1))
     val totalPages = pages.size.coerceAtLeast(1)
 
     val curActiveFraction by rememberUpdatedState(activeFraction)
@@ -279,14 +266,15 @@ internal fun DocumentFastScrollbarOverlay(
             },
         contentAlignment = Alignment.TopEnd,
     ) {
-        // Floating page indicator bubble to the left of the handle (clickable to open Go To Page!)
+        // Floating page indicator bubble: shown ONLY while pressing/dragging the side slider handle,
+        // completely hidden during normal scrolling so it never distracts while reading or editing.
         AnimatedVisibility(
-            visible = (isDragging || showBubble) && totalPages > 1,
-            enter = fadeIn(tween(120)),
-            exit = fadeOut(tween(260)),
+            visible = isDragging && totalPages > 1,
+            enter = fadeIn(tween(80)),
+            exit = fadeOut(tween(180)),
             modifier = Modifier
                 .align(Alignment.TopEnd)
-                .padding(end = 44.dp)
+                .padding(end = 42.dp)
                 .offset { IntOffset(0, bubbleTopPx) },
         ) {
             Surface(
@@ -538,7 +526,7 @@ internal fun GoToPageDialog(
                     ) {
                         Text("หน้าสุดท้าย", style = MaterialTheme.typography.labelSmall)
                         Spacer(Modifier.width(2.dp))
-                        Icon(Icons.Default.LastPage, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Icon(Icons.AutoMirrored.Filled.LastPage, contentDescription = null, modifier = Modifier.size(16.dp))
                     }
                 }
 
@@ -551,7 +539,7 @@ internal fun GoToPageDialog(
                         enabled = clampedCurrent > 1,
                         modifier = Modifier.weight(1f),
                     ) {
-                        Icon(Icons.Default.KeyboardArrowLeft, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Icon(Icons.AutoMirrored.Filled.KeyboardArrowLeft, contentDescription = null, modifier = Modifier.size(16.dp))
                         Text("หน้าก่อน", style = MaterialTheme.typography.labelSmall)
                     }
                     OutlinedButton(
@@ -560,7 +548,7 @@ internal fun GoToPageDialog(
                         modifier = Modifier.weight(1f),
                     ) {
                         Text("หน้าถัดไป", style = MaterialTheme.typography.labelSmall)
-                        Icon(Icons.Default.KeyboardArrowRight, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = null, modifier = Modifier.size(16.dp))
                     }
                 }
             }
