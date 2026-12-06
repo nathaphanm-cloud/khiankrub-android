@@ -1,26 +1,26 @@
 # เขียนครับ สำหรับ Android (KhianKrub for Android)
 
-แอปพลิเคชันแก้ไขและอ่านเอกสาร `.docx` / `.odt` / `.doc` / `.rtf` / `.txt` / `.md` สำหรับ **Android 11 ขึ้นไป** (`minSdk = 30`, `targetSdk = 35`, เวอร์ชันปัจจุบัน `0.21.1-android.22`) พัฒนาต่อยอดจากซอร์สโค้ดและเอนจินเอกสารภาษาไทยของ **คุณชานนท์ สาระสุข (@chanonss)** ในโครงการต้นทาง [chanonss/kruboffice-desktop](https://github.com/chanonss/kruboffice-desktop) (`sources/khiankrub` v0.21.1) ด้วยสถาปัตยกรรม **Native Kotlin + Jetpack Compose + Rust Engine ผ่าน UniFFI**
+แอปพลิเคชันแก้ไขและอ่านเอกสาร `.docx` / `.odt` / `.doc` / `.rtf` / `.txt` / `.md` สำหรับ **Android 11 ขึ้นไป** (`minSdk = 30`, `targetSdk = 35`, เวอร์ชันปัจจุบัน `0.21.1-android.23`) พัฒนาต่อยอดจากซอร์สโค้ดและเอนจินเอกสารภาษาไทยของ **คุณชานนท์ สาระสุข (@chanonss)** ในโครงการต้นทาง [chanonss/kruboffice-desktop](https://github.com/chanonss/kruboffice-desktop) (`sources/khiankrub` v0.21.1) ด้วยสถาปัตยกรรม **Native Kotlin + Jetpack Compose + Rust Engine ผ่าน UniFFI**
 
 ---
 
 ## ดาวน์โหลดไฟล์ติดตั้ง APK (คลิกโหลดจากหน้าแรกได้เลย)
 
-เผยแพร่ชุดล่าสุดที่ **[Release v0.21.1-android.22](https://github.com/nathaphanm-cloud/khiankrub-android/releases/tag/v0.21.1-android.22)** · อ่านประวัติการเปลี่ยนแปลงทั้งหมดใน **[CHANGELOG.md](CHANGELOG.md)**:
+เผยแพร่ชุดล่าสุดที่ **[Release v0.21.1-android.23](https://github.com/nathaphanm-cloud/khiankrub-android/releases/tag/v0.21.1-android.23)** · อ่านประวัติการเปลี่ยนแปลงทั้งหมดใน **[CHANGELOG.md](CHANGELOG.md)**:
 
 | ไฟล์ APK | เหมาะสำหรับเครื่อง | ขนาด | ดาวน์โหลด |
 | :--- | :--- | ---: | :--- |
-| **`KhianKrub-0.21.1-v22-arm64-v8a.apk`** | **มือถือ / แท็บเล็ต Android 11+ ทั่วไป (แนะนำ)** เช่น Xiaomi, Samsung, Redmi Pad | ~79.7 MB | **[ดาวน์โหลด APK (arm64-v8a)](https://github.com/nathaphanm-cloud/khiankrub-android/releases/download/v0.21.1-android.22/KhianKrub-0.21.1-v22-arm64-v8a.apk)** |
-| **`KhianKrub-0.21.1-android11-universal.apk`** | รวมทุกสถาปัตยกรรม (`arm64-v8a`, `armeabi-v7a`, `x86_64`) | ~144.0 MB | **[ดาวน์โหลด APK (Universal)](https://github.com/nathaphanm-cloud/khiankrub-android/releases/download/v0.21.1-android.22/KhianKrub-0.21.1-android11-universal.apk)** |
-| **`KhianKrub-0.21.1-android11-armeabi-v7a.apk`** | เครื่อง ARM 32-bit | ~71.7 MB | **[ดาวน์โหลด APK (armeabi-v7a)](https://github.com/nathaphanm-cloud/khiankrub-android/releases/download/v0.21.1-android.22/KhianKrub-0.21.1-android11-armeabi-v7a.apk)** |
-| **`KhianKrub-0.21.1-android11-x86_64.apk`** | Emulator / แท็บเล็ต x86_64 | ~83.9 MB | **[ดาวน์โหลด APK (x86_64)](https://github.com/nathaphanm-cloud/khiankrub-android/releases/download/v0.21.1-android.22/KhianKrub-0.21.1-android11-x86_64.apk)** |
-| **`SHA256SUMS.txt`** | ไฟล์ตรวจสอบความถูกต้อง (SHA-256) | 528 B | **[ดาวน์โหลด SHA256SUMS.txt](https://github.com/nathaphanm-cloud/khiankrub-android/releases/download/v0.21.1-android.22/SHA256SUMS.txt)** |
+| **`KhianKrub-0.21.1-v23-arm64-v8a.apk`** | **มือถือ / แท็บเล็ต Android 11+ ทั่วไป (แนะนำ)** เช่น Xiaomi, Samsung, Redmi Pad | ~79.8 MB | **[ดาวน์โหลด APK (arm64-v8a)](https://github.com/nathaphanm-cloud/khiankrub-android/releases/download/v0.21.1-android.23/KhianKrub-0.21.1-v23-arm64-v8a.apk)** |
+| **`KhianKrub-0.21.1-android11-universal.apk`** | รวมทุกสถาปัตยกรรม (`arm64-v8a`, `armeabi-v7a`, `x86_64`) | ~144.1 MB | **[ดาวน์โหลด APK (Universal)](https://github.com/nathaphanm-cloud/khiankrub-android/releases/download/v0.21.1-android.23/KhianKrub-0.21.1-android11-universal.apk)** |
+| **`KhianKrub-0.21.1-android11-armeabi-v7a.apk`** | เครื่อง ARM 32-bit | ~71.7 MB | **[ดาวน์โหลด APK (armeabi-v7a)](https://github.com/nathaphanm-cloud/khiankrub-android/releases/download/v0.21.1-android.23/KhianKrub-0.21.1-android11-armeabi-v7a.apk)** |
+| **`KhianKrub-0.21.1-android11-x86_64.apk`** | Emulator / แท็บเล็ต x86_64 | ~83.9 MB | **[ดาวน์โหลด APK (x86_64)](https://github.com/nathaphanm-cloud/khiankrub-android/releases/download/v0.21.1-android.23/KhianKrub-0.21.1-android11-x86_64.apk)** |
+| **`SHA256SUMS.txt`** | ไฟล์ตรวจสอบความถูกต้อง (SHA-256) | 528 B | **[ดาวน์โหลด SHA256SUMS.txt](https://github.com/nathaphanm-cloud/khiankrub-android/releases/download/v0.21.1-android.23/SHA256SUMS.txt)** |
 
 > **หมายเหตุการลงนาม APK:** `release` build ในชุดนี้ลงนามด้วย debug keystore มาตรฐานของ Android SDK เพื่อให้ติดตั้งทดสอบบนเครื่องจริงได้ทันที หากต้องการเผยแพร่ขึ้น Google Play Store หรืออัปเดตระยะยาว กรุณาตั้งค่า `signingConfigs` ด้วย release keystore ของคุณเองใน `android/app/build.gradle.kts`
 > **ทำไมไฟล์ `.apk` ถึงอยู่นอกรายการโฟลเดอร์:** GitHub จำกัดขนาดไฟล์ใน Git ปกติไม่เกิน 100 MB (ไฟล์ Universal มีขนาด ~144 MB) จึงเก็บไฟล์ `.apk` ไว้ใน **GitHub Releases** และวางลิงก์ดาวน์โหลดตรงไว้บนหน้าแรกนี้แทนครับ
 
 ## ความสามารถเด่น
-- **เรนเดอร์เอกสารแม่นยำและลื่นไหล:** ใช้เอนจินจัดหน้าภาษาไทย + Vello CPU renderer แบบ layout-diff strip patch และ triple-buffered swapchain พร้อมการรวมบล็อกสีไฮไลต์/พื้นหลังข้อความให้เรียบเนียนเป็นแผ่นเดียวทั้งบนจอและในไฟล์ PDF (ไม่แตกเป็นช่องสี่เหลี่ยมใต้ `กระจายแบบไทย`)
+- **เรนเดอร์เอกสารแม่นยำและลื่นไหล + ปุ่มสไลด์เลื่อนหน้าเร็ว:** ใช้เอนจินจัดหน้าภาษาไทย + Vello CPU renderer แบบ layout-diff strip patch และ triple-buffered swapchain พร้อมการรวมบล็อกสีไฮไลต์ให้เรียบเนียนเป็นแผ่นเดียว, **ปุ่มสไลด์ด้านข้างขวาแบบลากขึ้น–ลงได้** พร้อมป้ายเลขหน้าลอย (`หน้า X / Y`) และหน้าต่าง **ข้ามไปยังหน้า** (`หน้าแรก`/`หน้าสุดท้าย`/กรอกเลขหน้า/สไลเดอร์) สำหรับเอกสารหลายร้อยหน้า
 - **แถบเครื่องมือกระชับไม่รก รวมหมวดงานเป็นหน้าต่างเดียวครบเครื่อง:**
   - **`[สไตล์]` / `[สี]` / `[ไฮไลต์]` (`FontStyleHighlightSheet`):** เลือกสีไฮไลต์มาตรฐาน Word ครบ 15 สี + ล้างไฮไลต์/shading, สีตัวอักษรพร้อมแถบสีสด, ฟอนต์/ขนาด (`A-`/`A+`), `B`/`I`/`U`/`S`/`x²`/`x₂`, แกลเลอรีสไตล์ (`ปกติ`, `หัวข้อ 1–3`, `ชื่อเรื่อง`, `คำคม`) และล้างรูปแบบ
   - **`[ย่อหน้า]` (`ParagraphToolsSheet`):** รวมหัวข้อย่อย 6 แบบ, เลขลำดับไทย/สากล 8 แบบ + หลายระดับ, เพิ่ม/ลดการเยื้อง (ชิดเข้า/ชิดออก), ย่อหน้าไทยสำเร็จรูป, จัดแนว 5 แบบ (รวม `กระจายแบบไทย`), ระยะห่างบรรทัด, ระยะห่างก่อน/หลังย่อหน้า และควบคุมการขึ้นหน้า

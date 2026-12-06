@@ -11,6 +11,7 @@ import android.graphics.Bitmap
 import android.graphics.Paint
 import android.graphics.PorterDuff
 import android.graphics.PorterDuffXfermode
+import android.os.SystemClock
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
@@ -102,6 +103,7 @@ import androidx.compose.material.icons.filled.Style
 import androidx.compose.material.icons.filled.TableChart
 import androidx.compose.material.icons.filled.Tag
 import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material.icons.filled.UnfoldMore
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.ZoomIn
 import androidx.compose.material.icons.filled.ZoomOut
@@ -128,6 +130,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -539,6 +542,12 @@ fun DocumentEditorScreen(
     }
     val listState = rememberLazyListState()
     val hScrollState = rememberScrollState()
+    var showGoToPageDialog by remember { mutableStateOf(false) }
+    var isFastScrolling by remember { mutableStateOf(false) }
+    val curIsFastScrolling by rememberUpdatedState(isFastScrolling)
+    val viewedPageOneBased by remember(state.pages.size) {
+        derivedStateOf { computeViewedPageIndex(listState, state.pages.size) + 1 }
+    }
     val sessionDispatcher = remember(session) { Dispatchers.Default.limitedParallelism(1) }
     val renderSemaphore = remember(session) { Semaphore(2) }
     val dragChannel = remember(session) { Channel<Triple<Boolean, Int, Offset>>(Channel.CONFLATED) }
@@ -1118,6 +1127,7 @@ fun DocumentEditorScreen(
     BackHandler(enabled = true) {
         when {
             showDiscardDialog -> showDiscardDialog = false
+            showGoToPageDialog -> showGoToPageDialog = false
             showInfoDialog -> showInfoDialog = false
             mouseContextMenu != null -> mouseContextMenu = null
             activeSheet != ActiveSheet.NONE -> activeSheet = ActiveSheet.NONE
@@ -1145,7 +1155,11 @@ fun DocumentEditorScreen(
                         }
                     },
                     title = {
-                        Column {
+                        Column(
+                            modifier = Modifier.clickable(enabled = state.pageCount > 1u) {
+                                showGoToPageDialog = true
+                            },
+                        ) {
                             Text(
                                 text = documentTitle + if (state.dirty) " •" else "",
                                 maxLines = 1,
@@ -1159,9 +1173,9 @@ fun DocumentEditorScreen(
                                 else -> ""
                             }
                             Text(
-                                text = "${modePrefix}หน้า ${((state.caret?.page ?: 0u) + 1u)}/${state.pageCount} · $displayedWordCount คำ",
+                                text = "${modePrefix}หน้า $viewedPageOneBased/${state.pageCount} · $displayedWordCount คำ",
                                 style = MaterialTheme.typography.labelSmall,
-                                color = if (isViewOnly) KhianKrubColors.BandGold else Color.White.copy(alpha = 0.8f),
+                                color = if (isViewOnly) KhianKrubColors.BandGold else Color.White.copy(alpha = 0.85f),
                             )
                         }
                     },
@@ -1330,6 +1344,13 @@ fun DocumentEditorScreen(
                                     leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
                                     onClick = { showOverflowMenu = false; showFindBar = !showFindBar },
                                 )
+                                if (state.pageCount > 1u) {
+                                    DropdownMenuItem(
+                                        text = { Text("ข้ามไปยังหน้า… (1–${state.pageCount})") },
+                                        leadingIcon = { Icon(Icons.Default.UnfoldMore, contentDescription = null) },
+                                        onClick = { showOverflowMenu = false; showGoToPageDialog = true },
+                                    )
+                                }
                                 if (!isViewOnly) {
                                     DropdownMenuItem(
                                         text = { Text("แทรกรูปภาพ…") },
@@ -1384,12 +1405,13 @@ fun DocumentEditorScreen(
                     HorizontalDivider(color = MaterialTheme.colorScheme.surfaceVariant)
                     if (isViewOnly) {
                         ReaderBottomBar(
-                            currentPage = (state.caret?.page ?: 0u).toInt() + 1,
+                            currentPage = viewedPageOneBased,
                             pageCount = state.pageCount.toInt(),
                             userZoom = userZoom,
                             darkPage = darkPage,
                             showRuler = showRuler,
                             onExitViewOnly = { isViewOnly = false },
+                            onOpenGoToPage = { if (state.pageCount > 1u) showGoToPageDialog = true },
                             onToggleRuler = { setShowRulerPersisted(!showRuler) },
                             onToggleFind = { showFindBar = !showFindBar },
                             onToggleDarkPage = { darkPage = !darkPage },
@@ -1879,6 +1901,14 @@ fun DocumentEditorScreen(
                                             while (true) {
                                                 val newer = targetChannel.tryReceive().getOrNull() ?: break
                                                 req = newer
+                                            }
+                                        }
+
+                                        // Skip full rasterization of transient fly-by pages during high-speed scrollbar scrubbing.
+                                        if (cur == null && curIsFastScrolling) {
+                                            val deadline = SystemClock.uptimeMillis() + 110L
+                                            while (curIsFastScrolling && SystemClock.uptimeMillis() < deadline) {
+                                                delay(20L)
                                             }
                                         }
 
@@ -2433,6 +2463,24 @@ fun DocumentEditorScreen(
                             }
                         }
                     }
+
+                    // Right-edge draggable fast-scroll handle + floating page pill for long documents
+                    DocumentFastScrollbarOverlay(
+                        listState = listState,
+                        pages = state.pages,
+                        containerWidthPx = containerWidthPx,
+                        horizontalMarginPx = horizontalMarginPx,
+                        userZoom = userZoom,
+                        darkPage = darkPage,
+                        onFastScrollingChanged = { isFastScrolling = it },
+                        onOpenGoToPage = {
+                            if (state.pageCount > 1u) {
+                                imeView?.hideKeyboard()
+                                showGoToPageDialog = true
+                            }
+                        },
+                        modifier = Modifier.align(Alignment.TopEnd),
+                    )
 
                     val menuAnchor = mouseContextMenu
                     if (menuAnchor != null) {
@@ -3031,6 +3079,20 @@ fun DocumentEditorScreen(
         )
     }
 
+    if (showGoToPageDialog) {
+        GoToPageDialog(
+            currentPageOneBased = viewedPageOneBased,
+            pageCount = state.pageCount.toInt(),
+            onJumpToPage = { targetIdx ->
+                showGoToPageDialog = false
+                scope.launch {
+                    listState.scrollToItem(targetIdx.coerceIn(0, (state.pages.size - 1).coerceAtLeast(0)), 0)
+                }
+            },
+            onDismiss = { showGoToPageDialog = false },
+        )
+    }
+
     if (showInfoDialog) {
         AlertDialog(
             onDismissRequest = { showInfoDialog = false },
@@ -3147,6 +3209,7 @@ private fun ReaderBottomBar(
     darkPage: Boolean,
     showRuler: Boolean,
     onExitViewOnly: () -> Unit,
+    onOpenGoToPage: () -> Unit,
     onToggleRuler: () -> Unit,
     onToggleFind: () -> Unit,
     onToggleDarkPage: () -> Unit,
@@ -3178,11 +3241,25 @@ private fun ReaderBottomBar(
                     Text("แก้ไข", style = MaterialTheme.typography.labelMedium, color = Color.White)
                 }
             }
-            Text(
-                text = "หน้า $currentPage/$pageCount",
-                style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
+            Surface(
+                shape = RoundedCornerShape(8.dp),
+                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f),
+                modifier = Modifier
+                    .height(34.dp)
+                    .clickable(enabled = pageCount > 1, onClick = onOpenGoToPage),
+            ) {
+                Box(
+                    modifier = Modifier.padding(horizontal = 10.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = "หน้า $currentPage/$pageCount",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                }
+            }
         }
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
             FmtIconBtn(Icons.Default.Straighten, "ไม้บรรทัด", showRuler, onToggleRuler)
