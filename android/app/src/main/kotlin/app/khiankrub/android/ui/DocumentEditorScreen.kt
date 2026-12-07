@@ -154,6 +154,7 @@ import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.PointerType
@@ -168,6 +169,7 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
@@ -424,6 +426,7 @@ fun DocumentEditorScreen(
     val scope = rememberCoroutineScope()
     val snackbarHostState = remember { SnackbarHostState() }
     val density = LocalDensity.current
+    val haptic = LocalHapticFeedback.current
     val config = LocalConfiguration.current
 
     val hasHardwareKeyboard =
@@ -553,6 +556,7 @@ fun DocumentEditorScreen(
     val dragChannel = remember(session) { Channel<Triple<Boolean, Int, Offset>>(Channel.CONFLATED) }
     val mouseDragChannel = remember(session) { Channel<MouseDragOp>(Channel.UNLIMITED) }
     var mouseContextMenu by remember { mutableStateOf<Offset?>(null) }
+    var internalObjectClipSystemStamp by remember(session) { mutableStateOf<Pair<Long, String>?>(null) }
     var viewportCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
     val lastMouseClick = remember(session) { LastMouseClickState() }
 
@@ -938,22 +942,43 @@ fun DocumentEditorScreen(
         }
     }
 
+    fun readSystemClipboardStamp(): Pair<Long, String> {
+        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+        val clip = cm?.primaryClip
+        val ts = cm?.primaryClipDescription?.timestamp ?: 0L
+        val txt = if (clip != null && clip.itemCount > 0) {
+            clip.getItemAt(0)?.coerceToText(context)?.toString().orEmpty()
+        } else {
+            ""
+        }
+        return ts to txt
+    }
+
     fun copySelectionToClipboard() {
         imeView?.flushComposingNow()
         scope.launch(sessionDispatcher) {
             val (_, acked) = drainEditQueueOnWorker()
             val fullText = runCatching { session.getSelectedText() }.getOrDefault("")
-            runCatching { session.runCommand("edit.copy", "{}") }
-            val ctx = runCatching { session.getInputContext(4096u) }.getOrNull()
+            val st = runCatching { session.runCommand("edit.copy", "{}") }.getOrNull()
+            if (st != null) {
+                commitStateAtomically(st, ackedImeOps = acked, forceImeRestart = false)
+            } else if (acked > 0) {
+                val ctx = runCatching { session.getInputContext(4096u) }.getOrNull()
+                withContext(Dispatchers.Main.immediate) {
+                    imeView?.onSessionCommitted(ctx, acked, forceRestart = false)
+                }
+            }
+            val copiedObject = st?.clipboardHasObject == true
             withContext(Dispatchers.Main.immediate) {
-                if (acked > 0) imeView?.onSessionCommitted(ctx, acked, forceRestart = false)
                 if (fullText.isNotEmpty()) {
                     val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
                     cm?.setPrimaryClip(ClipData.newPlainText("KhianKrub", fullText))
                 }
+                internalObjectClipSystemStamp = if (copiedObject) readSystemClipboardStamp() else null
             }
-            if (fullText.isNotEmpty()) {
-                snackbarHostState.showSnackbar("คัดลอกข้อความแล้ว")
+            when {
+                copiedObject -> snackbarHostState.showSnackbar("คัดลอกรูปภาพแล้ว · กดค้างที่บรรทัดที่ต้องการเพื่อวาง")
+                fullText.isNotEmpty() -> snackbarHostState.showSnackbar("คัดลอกข้อความแล้ว")
             }
         }
     }
@@ -965,11 +990,13 @@ fun DocumentEditorScreen(
             val (_, acked) = drainEditQueueOnWorker()
             val fullText = runCatching { session.getSelectedText() }.getOrDefault("")
             val st = runCatching { session.runCommand("edit.cut", "{}") }.getOrNull()
-            if (fullText.isNotEmpty()) {
-                withContext(Dispatchers.Main.immediate) {
+            val cutObject = st?.clipboardHasObject == true
+            withContext(Dispatchers.Main.immediate) {
+                if (fullText.isNotEmpty()) {
                     val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
                     cm?.setPrimaryClip(ClipData.newPlainText("KhianKrub", fullText))
                 }
+                internalObjectClipSystemStamp = if (cutObject) readSystemClipboardStamp() else null
             }
             if (st != null) {
                 commitStateAtomically(st, ackedImeOps = acked, forceImeRestart = true)
@@ -979,22 +1006,58 @@ fun DocumentEditorScreen(
                     imeView?.onSessionCommitted(ctx, acked, forceRestart = true)
                 }
             }
+            if (cutObject) {
+                snackbarHostState.showSnackbar("ตัดรูปภาพแล้ว · กดค้างที่บรรทัดที่ต้องการเพื่อวาง")
+            }
         }
     }
 
-    fun pasteFromClipboard() {
+    fun pasteFromClipboard(plainTextOnly: Boolean = false) {
         if (isViewOnly) return
         imeView?.flushComposingNow()
         val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
         val clip = cm?.primaryClip
-        val clipText = if (clip != null && clip.itemCount > 0) {
-            clip.getItemAt(0)?.coerceToText(context)?.toString().orEmpty()
-        } else {
-            ""
+        val curStamp = readSystemClipboardStamp()
+
+        // Priority 1: Internal rich object/picture copy inside KhianKrub (never shadowed by stale system text!)
+        if (!plainTextOnly &&
+            state.clipboardHasObject &&
+            internalObjectClipSystemStamp != null &&
+            curStamp == internalObjectClipSystemStamp
+        ) {
+            runCmd("edit.paste", JSONObject())
+            return
         }
-        if (clipText.isNotEmpty()) {
+
+        // Priority 2: Image copied from another Android app (Chrome, Gallery, Screenshot)
+        if (!plainTextOnly && clip != null && clip.itemCount > 0 && clip.description.hasMimeType("image/*")) {
+            val imgUri = clip.getItemAt(0)?.uri
+            if (imgUri != null) {
+                scope.launch {
+                    val bytes = withContext(Dispatchers.IO) {
+                        runCatching { context.contentResolver.openInputStream(imgUri)?.use { it.readBytes() } }.getOrNull()
+                    }
+                    if (bytes != null && bytes.isNotEmpty()) {
+                        dispatchSessionOp(forceImeRestart = false) { session.insertPictureBytes(bytes, 240f) }
+                    } else {
+                        snackbarHostState.showSnackbar("ไม่สามารถอ่านรูปภาพจากคลิปบอร์ดได้")
+                    }
+                }
+                return
+            }
+        }
+
+        // Priority 3: Text (or rich formatted fragment from KhianKrub when text matches)
+        val clipText = curStamp.second
+        if (plainTextOnly) {
+            if (clipText.isNotEmpty()) {
+                runCmd("edit.pasteText", JSONObject().put("text", clipText))
+            } else if (state.hasClipboard) {
+                runCmd("edit.pasteText", JSONObject())
+            }
+        } else if (clipText.isNotEmpty()) {
             runCmd("edit.paste", JSONObject().put("text", clipText))
-        } else {
+        } else if (state.hasClipboard) {
             runCmd("edit.paste", JSONObject())
         }
     }
@@ -2007,12 +2070,25 @@ fun DocumentEditorScreen(
                                                 onLongPress = { offset ->
                                                     mouseContextMenu = null
                                                     activeSheet = ActiveSheet.NONE
+                                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                                                     val xPt = offset.x / displayScale
                                                     val yPt = offset.y / displayScale
+                                                    val pCoords = pageCoordsMap[pageIdx]
+                                                    val vpCoords = curViewportCoords
+                                                    val anchorInVp = if (vpCoords != null && pCoords != null && vpCoords.isAttached && pCoords.isAttached) {
+                                                        vpCoords.localPositionOf(pCoords, offset)
+                                                    } else {
+                                                        Offset(curViewportWidthPx / 2f, curViewportHeightPx / 3f)
+                                                    }
                                                     imeView?.flushComposingNow()
                                                     dispatchSessionOp(
                                                         forceImeRestart = true,
                                                         onCommitted = { st ->
+                                                            if (!st.hasSelection && st.selectedObject == null) {
+                                                                // Long-press on an empty line, empty cell, or blank space:
+                                                                // pop up the Paste / Context menu right above the cursor!
+                                                                mouseContextMenu = anchorInVp
+                                                            }
                                                             if (isViewOnly) {
                                                                 imeView?.hideKeyboard()
                                                             } else if (st.selectedObject != null || externalKeyboardMode) {
@@ -2415,6 +2491,12 @@ fun DocumentEditorScreen(
                                     Icon(Icons.Default.Layers, contentDescription = "การจัดวางรูป", tint = Color.White, modifier = Modifier.size(19.dp))
                                 }
                                 IconButton(
+                                    onClick = { cutSelectionToClipboard() },
+                                    modifier = Modifier.size(38.dp),
+                                ) {
+                                    Icon(Icons.Default.ContentCut, contentDescription = "ตัดรูป", tint = Color.White, modifier = Modifier.size(18.dp))
+                                }
+                                IconButton(
                                     onClick = { copySelectionToClipboard() },
                                     modifier = Modifier.size(38.dp),
                                 ) {
@@ -2484,6 +2566,11 @@ fun DocumentEditorScreen(
 
                     val menuAnchor = mouseContextMenu
                     if (menuAnchor != null) {
+                        val curStamp = readSystemClipboardStamp()
+                        val pasteWillInsertObject = state.clipboardHasObject &&
+                            internalObjectClipSystemStamp != null &&
+                            curStamp == internalObjectClipSystemStamp
+                        val hasSystemTextToPaste = curStamp.second.isNotEmpty()
                         MouseContextMenuOverlay(
                             anchorPx = menuAnchor,
                             viewportWidthPx = viewportWidthPxInt.toFloat(),
@@ -2491,6 +2578,8 @@ fun DocumentEditorScreen(
                             isViewOnly = isViewOnly,
                             hasSelection = state.hasSelection,
                             selectedObject = state.selectedObject,
+                            pasteWillInsertObject = pasteWillInsertObject,
+                            hasSystemTextToPaste = hasSystemTextToPaste,
                             canUndo = state.canUndo,
                             canRedo = state.canRedo,
                             onDismiss = { mouseContextMenu = null },
@@ -2504,7 +2593,15 @@ fun DocumentEditorScreen(
                             },
                             onPaste = {
                                 mouseContextMenu = null
-                                pasteFromClipboard()
+                                pasteFromClipboard(plainTextOnly = false)
+                            },
+                            onPastePlainText = {
+                                mouseContextMenu = null
+                                pasteFromClipboard(plainTextOnly = true)
+                            },
+                            onInsertPicture = {
+                                mouseContextMenu = null
+                                flushThenRun(onPickPicture)
                             },
                             onSelectAll = {
                                 mouseContextMenu = null
@@ -4555,12 +4652,16 @@ private fun MouseContextMenuOverlay(
     isViewOnly: Boolean,
     hasSelection: Boolean,
     selectedObject: SelectedObjectInfo?,
+    pasteWillInsertObject: Boolean,
+    hasSystemTextToPaste: Boolean,
     canUndo: Boolean,
     canRedo: Boolean,
     onDismiss: () -> Unit,
     onCut: () -> Unit,
     onCopy: () -> Unit,
     onPaste: () -> Unit,
+    onPastePlainText: () -> Unit,
+    onInsertPicture: () -> Unit,
     onSelectAll: () -> Unit,
     onDelete: () -> Unit,
     onUndo: () -> Unit,
@@ -4571,17 +4672,20 @@ private fun MouseContextMenuOverlay(
 ) {
     val density = LocalDensity.current
     var menuSize by remember { mutableStateOf(IntSize.Zero) }
-    val fallbackWpx = with(density) { 212.dp.toPx() }
-    val fallbackHpx = with(density) { 240.dp.toPx() }
+    val fallbackWpx = with(density) { 224.dp.toPx() }
+    val fallbackHpx = with(density) { 220.dp.toPx() }
     val padPx = with(density) { 8.dp.toPx() }
+    val fingerClearancePx = with(density) { 14.dp.toPx() }
     val menuW = if (menuSize.width > 0) menuSize.width.toFloat() else fallbackWpx
     val menuH = if (menuSize.height > 0) menuSize.height.toFloat() else fallbackHpx
 
-    val posX = anchorPx.x.coerceIn(padPx, (viewportWidthPx - menuW - padPx).coerceAtLeast(padPx))
-    val posY = if (anchorPx.y + menuH + padPx <= viewportHeightPx) {
-        anchorPx.y.coerceAtLeast(padPx)
-    } else {
-        (anchorPx.y - menuH).coerceIn(padPx, (viewportHeightPx - menuH - padPx).coerceAtLeast(padPx))
+    val posX = (anchorPx.x - menuW * 0.25f).coerceIn(padPx, (viewportWidthPx - menuW - padPx).coerceAtLeast(padPx))
+    // Prefer showing slightly above the cursor/finger (especially when keyboard is open below);
+    // fall back to below the anchor if near the top of the viewport.
+    val posY = when {
+        anchorPx.y - menuH - fingerClearancePx >= padPx -> anchorPx.y - menuH - fingerClearancePx
+        anchorPx.y + menuH + padPx <= viewportHeightPx -> (anchorPx.y + padPx).coerceAtLeast(padPx)
+        else -> (viewportHeightPx - menuH - padPx).coerceAtLeast(padPx)
     }
 
     Box(modifier = Modifier.fillMaxSize()) {
@@ -4610,7 +4714,7 @@ private fun MouseContextMenuOverlay(
             border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f)),
             modifier = Modifier
                 .offset { IntOffset(posX.roundToInt(), posY.roundToInt()) }
-                .width(216.dp)
+                .width(228.dp)
                 .onSizeChanged { menuSize = it },
         ) {
             Column(modifier = Modifier.padding(vertical = 6.dp)) {
@@ -4622,6 +4726,12 @@ private fun MouseContextMenuOverlay(
                         onClick = onCopy,
                     )
                     if (!isViewOnly) {
+                        MouseContextMenuRow(
+                            icon = Icons.Default.ContentCut,
+                            label = "ตัดรูป",
+                            shortcut = "Ctrl+X",
+                            onClick = onCut,
+                        )
                         if (selectedObject.canResize) {
                             MouseContextMenuRow(
                                 icon = Icons.Default.ZoomIn,
@@ -4648,13 +4758,62 @@ private fun MouseContextMenuOverlay(
                             onClick = onDelete,
                         )
                     }
+                } else if (!hasSelection) {
+                    // Empty line / caret popup: put Paste prominently right at the top!
+                    if (!isViewOnly) {
+                        MouseContextMenuRow(
+                            icon = Icons.Default.ContentPaste,
+                            label = if (pasteWillInsertObject) "วางรูปภาพ" else "วาง",
+                            shortcut = "Ctrl+V",
+                            emphasized = true,
+                            onClick = onPaste,
+                        )
+                        if (hasSystemTextToPaste && !pasteWillInsertObject) {
+                            MouseContextMenuRow(
+                                icon = Icons.Default.ContentPaste,
+                                label = "วางแบบข้อความล้วน",
+                                onClick = onPastePlainText,
+                            )
+                        }
+                        MouseContextMenuRow(
+                            icon = Icons.Default.Image,
+                            label = "แทรกรูปภาพ…",
+                            onClick = onInsertPicture,
+                        )
+                        HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
+                    }
+                    MouseContextMenuRow(
+                        icon = Icons.Default.SelectAll,
+                        label = "เลือกทั้งหมด",
+                        shortcut = "Ctrl+A",
+                        onClick = onSelectAll,
+                    )
+                    if (!isViewOnly && (canUndo || canRedo)) {
+                        HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
+                        if (canUndo) {
+                            MouseContextMenuRow(
+                                icon = Icons.AutoMirrored.Filled.Undo,
+                                label = "เลิกทำ",
+                                shortcut = "Ctrl+Z",
+                                onClick = onUndo,
+                            )
+                        }
+                        if (canRedo) {
+                            MouseContextMenuRow(
+                                icon = Icons.AutoMirrored.Filled.Redo,
+                                label = "ทำซ้ำ",
+                                shortcut = "Ctrl+Y",
+                                onClick = onRedo,
+                            )
+                        }
+                    }
                 } else {
                     if (!isViewOnly) {
                         MouseContextMenuRow(
                             icon = Icons.Default.ContentCut,
                             label = "ตัด",
                             shortcut = "Ctrl+X",
-                            enabled = hasSelection,
+                            enabled = true,
                             onClick = onCut,
                         )
                     }
@@ -4662,13 +4821,13 @@ private fun MouseContextMenuOverlay(
                         icon = Icons.Default.ContentCopy,
                         label = "คัดลอก",
                         shortcut = "Ctrl+C",
-                        enabled = hasSelection,
+                        enabled = true,
                         onClick = onCopy,
                     )
                     if (!isViewOnly) {
                         MouseContextMenuRow(
                             icon = Icons.Default.ContentPaste,
-                            label = "วาง",
+                            label = if (pasteWillInsertObject) "วางรูปภาพ" else "วาง",
                             shortcut = "Ctrl+V",
                             onClick = onPaste,
                         )
@@ -4680,7 +4839,7 @@ private fun MouseContextMenuOverlay(
                         shortcut = "Ctrl+A",
                         onClick = onSelectAll,
                     )
-                    if (!isViewOnly && hasSelection) {
+                    if (!isViewOnly) {
                         MouseContextMenuRow(
                             icon = Icons.Default.Delete,
                             label = "ลบข้อความที่เลือก",
@@ -4720,12 +4879,14 @@ private fun MouseContextMenuRow(
     label: String,
     shortcut: String? = null,
     enabled: Boolean = true,
+    emphasized: Boolean = false,
     destructive: Boolean = false,
     onClick: () -> Unit,
 ) {
     val contentColor = when {
         !enabled -> MaterialTheme.colorScheme.onSurface.copy(alpha = 0.36f)
         destructive -> MaterialTheme.colorScheme.error
+        emphasized -> MaterialTheme.colorScheme.primary
         else -> MaterialTheme.colorScheme.onSurface
     }
     Row(
@@ -4745,6 +4906,7 @@ private fun MouseContextMenuRow(
         Text(
             text = label,
             color = contentColor,
+            fontWeight = if (emphasized) FontWeight.Bold else FontWeight.Normal,
             style = MaterialTheme.typography.bodyMedium,
             modifier = Modifier.weight(1f),
         )

@@ -2355,6 +2355,10 @@ data class EditorState (
     , 
     var `selectedText`: kotlin.String
     , 
+    var `hasClipboard`: kotlin.Boolean
+    , 
+    var `clipboardHasObject`: kotlin.Boolean
+    , 
     var `fontName`: kotlin.String?
     , 
     var `fontShownAs`: kotlin.String?
@@ -2438,6 +2442,8 @@ public object FfiConverterTypeEditorState: FfiConverterRustBuffer<EditorState> {
             FfiConverterOptionalString.read(buf),
             FfiConverterBoolean.read(buf),
             FfiConverterString.read(buf),
+            FfiConverterBoolean.read(buf),
+            FfiConverterBoolean.read(buf),
             FfiConverterOptionalString.read(buf),
             FfiConverterOptionalString.read(buf),
             FfiConverterOptionalFloat.read(buf),
@@ -2481,6 +2487,8 @@ public object FfiConverterTypeEditorState: FfiConverterRustBuffer<EditorState> {
             FfiConverterOptionalString.allocationSize(value.`redoLabel`) +
             FfiConverterBoolean.allocationSize(value.`hasSelection`) +
             FfiConverterString.allocationSize(value.`selectedText`) +
+            FfiConverterBoolean.allocationSize(value.`hasClipboard`) +
+            FfiConverterBoolean.allocationSize(value.`clipboardHasObject`) +
             FfiConverterOptionalString.allocationSize(value.`fontName`) +
             FfiConverterOptionalString.allocationSize(value.`fontShownAs`) +
             FfiConverterOptionalFloat.allocationSize(value.`fontSize`) +
@@ -2523,6 +2531,8 @@ public object FfiConverterTypeEditorState: FfiConverterRustBuffer<EditorState> {
             FfiConverterOptionalString.write(value.`redoLabel`, buf)
             FfiConverterBoolean.write(value.`hasSelection`, buf)
             FfiConverterString.write(value.`selectedText`, buf)
+            FfiConverterBoolean.write(value.`hasClipboard`, buf)
+            FfiConverterBoolean.write(value.`clipboardHasObject`, buf)
             FfiConverterOptionalString.write(value.`fontName`, buf)
             FfiConverterOptionalString.write(value.`fontShownAs`, buf)
             FfiConverterOptionalFloat.write(value.`fontSize`, buf)

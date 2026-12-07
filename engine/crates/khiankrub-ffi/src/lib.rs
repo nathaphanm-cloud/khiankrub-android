@@ -204,6 +204,8 @@ pub struct EditorState {
     pub redo_label: Option<String>,
     pub has_selection: bool,
     pub selected_text: String,
+    pub has_clipboard: bool,
+    pub clipboard_has_object: bool,
     pub font_name: Option<String>,
     pub font_shown_as: Option<String>,
     pub font_size: Option<f32>,
@@ -1216,6 +1218,16 @@ impl Inner {
             .filter(|sub| font_name.as_deref().is_none_or(|req| wordcraft_engine::cmd::font::warns(req, sub)))
             .map(str::to_string);
 
+        let has_clipboard = s.clipboard.is_some();
+        let clipboard_has_object = s.clipboard.as_ref().is_some_and(|frag| {
+            frag.blocks.iter().any(|b| match b {
+                wordcraft_doc::Block::Para(p) => p.objects.iter().any(|o| {
+                    matches!(o, InlineObject::Image { .. } | InlineObject::Graphic { .. }) || o.frame().is_some()
+                }),
+                wordcraft_doc::Block::Table(_) => true,
+            })
+        });
+
         EditorState {
             rev,
             page_count: layout.pages.len().max(1) as u32,
@@ -1227,6 +1239,8 @@ impl Inner {
             redo_label: s.redo_label().map(str::to_string),
             has_selection: !s.sel.is_collapsed() || s.cell_range().is_some(),
             selected_text: selected_preview,
+            has_clipboard,
+            clipboard_has_object,
             font_name,
             font_shown_as,
             font_size: fmt.get("size").and_then(Value::as_f64).map(|x| x as f32),
@@ -1762,7 +1776,26 @@ impl DocumentSession {
     pub fn select_word_at(&self, page_index: u32, x_pt: f32, y_pt: f32) -> Result<EditorState, KhianKrubError> {
         let mut guard = self.inner.lock().map_err(|_| KhianKrubError::failed("session lock poisoned"))?;
         guard.apply_tap(page_index, x_pt, y_pt, false);
-        let _ = guard.session.run("select.word", &json!({}));
+        // Never turn an object/picture hit, an empty paragraph, or a long-press in blank space
+        // far from text into a stray word selection — keep it as a caret so Android opens the Paste popup cleanly.
+        if cmd_objects::object_selection(&guard.session).is_none() {
+            let focus = guard.session.sel.focus.clone();
+            let para_non_empty = guard.session.doc.para_at(&focus).is_some_and(|p| !p.text.trim().is_empty());
+            let near_text = if para_non_empty {
+                let layout = guard.current_layout();
+                layout.caret_on(&focus, page_index as usize).is_some_and(|c| {
+                    let mid_y = c.top + c.height * 0.5;
+                    let dx = (x_pt - c.x).abs();
+                    let dy = (y_pt - mid_y).abs();
+                    c.page == page_index as usize && dx <= 24.0 && dy <= c.height.max(14.0)
+                })
+            } else {
+                false
+            };
+            if near_text {
+                let _ = guard.session.run("select.word", &json!({}));
+            }
+        }
         Ok(self.finish_state(&mut guard))
     }
 
@@ -2686,6 +2719,55 @@ mod tests {
         let ser2 = doc.serialize_document("draft.docx".into()).unwrap();
         let st_saved = doc.confirm_saved("draft.docx".into(), ser2.rev).unwrap();
         assert!(!st_saved.dirty, "confirmed save at current rev must clear dirty flag");
+    }
+
+    #[test]
+    fn copy_picture_and_paste_on_empty_line_roundtrip() {
+        let png_bytes = wordcraft_render::Rendered {
+            width: 40,
+            height: 20,
+            pixels: vec![90u8; 40 * 20 * 4],
+        }
+        .to_png();
+
+        let doc = DocumentSession::new_thai_blank();
+        doc.insert_picture_bytes(png_bytes, Some(160.0)).unwrap();
+        doc.new_paragraph().unwrap(); // Create an empty line below the picture
+
+        // Select the picture and copy it.
+        let st_sel = doc.tap_at(0, 120.0, 100.0, false).unwrap();
+        assert!(st_sel.selected_object.as_ref().is_some_and(|o| o.is_picture));
+        let st_copy = doc.run_command("edit.copy".into(), "{}".into()).unwrap();
+        assert!(st_copy.has_clipboard);
+        assert!(st_copy.clipboard_has_object);
+
+        // Long-press on the empty line below the picture -> must NOT select a stray word or picture,
+        // so Android opens the Paste context popup cleanly at the caret.
+        let st_lp = doc.select_word_at(0, 100.0, 220.0).unwrap();
+        assert!(!st_lp.has_selection, "long-press on empty line must keep caret collapsed for Paste popup");
+        assert!(st_lp.selected_object.is_none());
+        assert!(st_lp.caret.is_some());
+
+        // Paste from internal rich clipboard with empty params -> must insert a second picture cleanly.
+        let st_pasted = doc.run_command("edit.paste".into(), "{}".into()).unwrap();
+        assert!(st_pasted.dirty);
+
+        // Verify document now contains 2 Image objects and renders without panic.
+        let img_count = {
+            let guard = doc.inner.lock().unwrap();
+            guard
+                .session
+                .doc
+                .body
+                .iter()
+                .filter_map(|b| b.as_para())
+                .flat_map(|p| p.objects.iter())
+                .filter(|o| matches!(o, InlineObject::Image { .. }))
+                .count()
+        };
+        assert_eq!(img_count, 2, "expected original + pasted picture on empty line");
+        let rendered = doc.render_page(0, 1.0, false).unwrap();
+        assert!(!rendered.rgba_pixels.is_empty());
     }
 }
 

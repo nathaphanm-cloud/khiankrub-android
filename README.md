@@ -1,20 +1,20 @@
 # เขียนครับ สำหรับ Android (KhianKrub for Android)
 
-แอปพลิเคชันแก้ไขและอ่านเอกสาร `.docx` / `.odt` / `.doc` / `.rtf` / `.txt` / `.md` สำหรับ **Android 11 ขึ้นไป** (`minSdk = 30`, `targetSdk = 35`, เวอร์ชันปัจจุบัน `0.21.1-android.24`) พัฒนาต่อยอดจากซอร์สโค้ดและเอนจินเอกสารภาษาไทยของ **คุณชานนท์ สาระสุข (@chanonss)** ในโครงการต้นทาง [chanonss/kruboffice-desktop](https://github.com/chanonss/kruboffice-desktop) (`sources/khiankrub` v0.21.1) ด้วยสถาปัตยกรรม **Native Kotlin + Jetpack Compose + Rust Engine ผ่าน UniFFI**
+แอปพลิเคชันแก้ไขและอ่านเอกสาร `.docx` / `.odt` / `.doc` / `.rtf` / `.txt` / `.md` สำหรับ **Android 11 ขึ้นไป** (`minSdk = 30`, `targetSdk = 35`, เวอร์ชันปัจจุบัน `0.21.1-android.25`) พัฒนาต่อยอดจากซอร์สโค้ดและเอนจินเอกสารภาษาไทยของ **คุณชานนท์ สาระสุข (@chanonss)** ในโครงการต้นทาง [chanonss/kruboffice-desktop](https://github.com/chanonss/kruboffice-desktop) (`sources/khiankrub` v0.21.1) ด้วยสถาปัตยกรรม **Native Kotlin + Jetpack Compose + Rust Engine ผ่าน UniFFI**
 
 ---
 
 ## ดาวน์โหลดไฟล์ติดตั้ง APK (คลิกโหลดจากหน้าแรกได้เลย)
 
-เผยแพร่ชุดล่าสุดที่ **[Release v0.21.1-android.24](https://github.com/nathaphanm-cloud/khiankrub-android/releases/tag/v0.21.1-android.24)** · อ่านประวัติการเปลี่ยนแปลงทั้งหมดใน **[CHANGELOG.md](CHANGELOG.md)**:
+เผยแพร่ชุดล่าสุดที่ **[Release v0.21.1-android.25](https://github.com/nathaphanm-cloud/khiankrub-android/releases/tag/v0.21.1-android.25)** · อ่านประวัติการเปลี่ยนแปลงทั้งหมดใน **[CHANGELOG.md](CHANGELOG.md)**:
 
 | ไฟล์ APK | เหมาะสำหรับเครื่อง | ขนาด | ดาวน์โหลด |
 | :--- | :--- | ---: | :--- |
-| **`KhianKrub-0.21.1-v24-arm64-v8a.apk`** | **มือถือ / แท็บเล็ต Android 11+ ทั่วไป (แนะนำ)** เช่น Xiaomi, Samsung, Redmi Pad | ~79.8 MB | **[ดาวน์โหลด APK (arm64-v8a)](https://github.com/nathaphanm-cloud/khiankrub-android/releases/download/v0.21.1-android.24/KhianKrub-0.21.1-v24-arm64-v8a.apk)** |
-| **`KhianKrub-0.21.1-android11-universal.apk`** | รวมทุกสถาปัตยกรรม (`arm64-v8a`, `armeabi-v7a`, `x86_64`) | ~144.1 MB | **[ดาวน์โหลด APK (Universal)](https://github.com/nathaphanm-cloud/khiankrub-android/releases/download/v0.21.1-android.24/KhianKrub-0.21.1-android11-universal.apk)** |
-| **`KhianKrub-0.21.1-android11-armeabi-v7a.apk`** | เครื่อง ARM 32-bit | ~71.7 MB | **[ดาวน์โหลด APK (armeabi-v7a)](https://github.com/nathaphanm-cloud/khiankrub-android/releases/download/v0.21.1-android.24/KhianKrub-0.21.1-android11-armeabi-v7a.apk)** |
-| **`KhianKrub-0.21.1-android11-x86_64.apk`** | Emulator / แท็บเล็ต x86_64 | ~83.9 MB | **[ดาวน์โหลด APK (x86_64)](https://github.com/nathaphanm-cloud/khiankrub-android/releases/download/v0.21.1-android.24/KhianKrub-0.21.1-android11-x86_64.apk)** |
-| **`SHA256SUMS.txt`** | ไฟล์ตรวจสอบความถูกต้อง (SHA-256) | 528 B | **[ดาวน์โหลด SHA256SUMS.txt](https://github.com/nathaphanm-cloud/khiankrub-android/releases/download/v0.21.1-android.24/SHA256SUMS.txt)** |
+| **`KhianKrub-0.21.1-v25-arm64-v8a.apk`** | **มือถือ / แท็บเล็ต Android 11+ ทั่วไป (แนะนำ)** เช่น Xiaomi, Samsung, Redmi Pad | ~79.8 MB | **[ดาวน์โหลด APK (arm64-v8a)](https://github.com/nathaphanm-cloud/khiankrub-android/releases/download/v0.21.1-android.25/KhianKrub-0.21.1-v25-arm64-v8a.apk)** |
+| **`KhianKrub-0.21.1-android11-universal.apk`** | รวมทุกสถาปัตยกรรม (`arm64-v8a`, `armeabi-v7a`, `x86_64`) | ~144.1 MB | **[ดาวน์โหลด APK (Universal)](https://github.com/nathaphanm-cloud/khiankrub-android/releases/download/v0.21.1-android.25/KhianKrub-0.21.1-android11-universal.apk)** |
+| **`KhianKrub-0.21.1-android11-armeabi-v7a.apk`** | เครื่อง ARM 32-bit | ~71.8 MB | **[ดาวน์โหลด APK (armeabi-v7a)](https://github.com/nathaphanm-cloud/khiankrub-android/releases/download/v0.21.1-android.25/KhianKrub-0.21.1-android11-armeabi-v7a.apk)** |
+| **`KhianKrub-0.21.1-android11-x86_64.apk`** | Emulator / แท็บเล็ต x86_64 | ~83.9 MB | **[ดาวน์โหลด APK (x86_64)](https://github.com/nathaphanm-cloud/khiankrub-android/releases/download/v0.21.1-android.25/KhianKrub-0.21.1-android11-x86_64.apk)** |
+| **`SHA256SUMS.txt`** | ไฟล์ตรวจสอบความถูกต้อง (SHA-256) | 528 B | **[ดาวน์โหลด SHA256SUMS.txt](https://github.com/nathaphanm-cloud/khiankrub-android/releases/download/v0.21.1-android.25/SHA256SUMS.txt)** |
 
 > **หมายเหตุการลงนาม APK:** `release` build ในชุดนี้ลงนามด้วย debug keystore มาตรฐานของ Android SDK เพื่อให้ติดตั้งทดสอบบนเครื่องจริงได้ทันที หากต้องการเผยแพร่ขึ้น Google Play Store หรืออัปเดตระยะยาว กรุณาตั้งค่า `signingConfigs` ด้วย release keystore ของคุณเองใน `android/app/build.gradle.kts`
 > **ทำไมไฟล์ `.apk` ถึงอยู่นอกรายการโฟลเดอร์:** GitHub จำกัดขนาดไฟล์ใน Git ปกติไม่เกิน 100 MB (ไฟล์ Universal มีขนาด ~144 MB) จึงเก็บไฟล์ `.apk` ไว้ใน **GitHub Releases** และวางลิงก์ดาวน์โหลดตรงไว้บนหน้าแรกนี้แทนครับ
