@@ -53,8 +53,8 @@ android {
         applicationId = "app.khiankrub.android"
         minSdk = 30 // Android 11+
         targetSdk = 36 // Android 16 (Google Play 2026 requirement)
-        versionCode = 26
-        versionName = "0.21.1-android.26"
+        versionCode = 27
+        versionName = "0.21.1-android.27"
         if (isBundleTask) {
             ndk {
                 // Keep only ABIs that ship libkhiankrub_ffi.so (excludes JNA's armeabi/mips/mips64/x86)

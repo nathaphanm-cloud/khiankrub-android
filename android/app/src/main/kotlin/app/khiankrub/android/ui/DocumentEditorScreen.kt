@@ -1448,7 +1448,7 @@ fun DocumentEditorScreen(
                                     onClick = { showOverflowMenu = false; showInfoDialog = true },
                                 )
                                 DropdownMenuItem(
-                                    text = { Text("เกี่ยวกับ & สัญญาอนุญาต") },
+                                    text = { Text("เกี่ยวกับ ความเป็นส่วนตัว & สัญญาอนุญาต") },
                                     leadingIcon = { Icon(Icons.Default.Info, contentDescription = null) },
                                     onClick = { showOverflowMenu = false; onOpenLicenses() },
                                 )
