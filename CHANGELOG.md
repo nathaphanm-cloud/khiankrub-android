@@ -4,6 +4,26 @@
 
 ---
 
+## [0.21.1-android.28] - 2026-12-31
+
+### ปรับปรุงและแก้ไขปัญหา (Changed & Fixed — รองรับ Android 16 / 16 KB NDK r28c, R8 ลดขนาดแอปเกือบครึ่ง & เพิ่มหน้าเกี่ยวกับ/เครดิต)
+- **คอมไพล์ `libjnidispatch.so` ใหม่ด้วย Android NDK r28c (`28.2.13676358`, Clang 19 / LLD 19) + `libffi 3.4.6`:**
+  - แก้คำเตือนด้านคุณภาพทางเทคนิคบน Google Play Console กรณี `libjnidispatch.so` จาก JNA AAR เดิมถูกคอมไพล์ด้วย NDK รุ่นเก่าปี 2015 (`GCC 4.9 / NDK r10e`) โดยคอมไพล์ใหม่ครบทั้ง 3 สถาปัตยกรรม (`arm64-v8a`, `armeabi-v7a`, `x86_64`) พร้อมรองรับหน้าหน่วยความจำขนาด **16 KB (`LOAD 0x4000`)** เต็มรูปแบบ และคงสัญลักษณ์ JNI ครบ 71/71 รายการตรงตาม JNA 5.16.0 (`7.0.3`)
+- **เปิดใช้ R8 DEX Optimization และ Resource Shrinking (`isMinifyEnabled = true`, `isShrinkResources = true`):**
+  - ลดขนาดโค้ด DEX ลง **93%** (จาก 2 ไฟล์รวม `41.7 MB` เหลือไฟล์เดียว `2.9 MB`) ทำให้ขนาดไฟล์ติดตั้ง `arm64-v8a` ลดจาก `~79.8 MB` เหลือเพียง **`41.9 MB`** เปิดแอปเร็วขึ้น ใช้หน่วยความจำน้อยลง และแนบไฟล์ `proguard.map` ใน `.aab` อัตโนมัติ พร้อมกฎป้องกัน UniFFI/JNA ครบถ้วนใน `android/app/proguard-rules.pro`
+- **อัปเกรด `compileSdk` และ `targetSdk` เป็น API 36 (Android 16) พร้อมรองรับสร้าง `.aab` สำหรับ Google Play Store:**
+  - อัปเกรด AGP `8.9.1` + Gradle `8.11.1`, เพิ่มสคริปต์ `build-aab.sh` สำหรับสร้าง App Bundle ลงนามด้วย Release Upload Keystore และกรองสถาปัตยกรรมส่วนเกิน (`armeabi`, `mips`, `mips64`, `x86`) ออกสะอาดหมดจด
+- **เพิ่มหน้าเกี่ยวกับ เครดิตโครงการ และนโยบายความเป็นส่วนตัวภายในแอป (`LicensesScreen.kt`):**
+  - เพิ่มข้อมูลเครดิต **ผู้พัฒนาและพอร์ตเวอร์ชัน Android** (**ผศ.ณัฐพันธ์ มีมุข** — RMUTSB / `nathaphan.top`) และ **ผู้สร้างและพัฒนาต้นฉบับ เขียนครับ / KrubOffice** (**ผศ.ชานนท์ สระสุข** — RMUTK / `kruboffice.app`, `khiankrub.app`) พร้อมปุ่มเปิดเว็บไซต์และ GitHub
+  - เพิ่มการ์ด **นโยบายความเป็นส่วนตัว (Privacy Policy)** แสดงภายในแอปพร้อมลิงก์ไปยัง `PRIVACY_POLICY.md` และ `docs/privacy-policy.html`
+
+### การทดสอบ (Verification)
+- ตรวจสอบ `libjnidispatch.so` ทั้ง 3 สถาปัตยกรรมด้วย `readelf` (`clang version 19.0.1`, `NDK r28c`, `LOAD 0x4000`) และ `nm -D` (ตรงกับ JNA 5.16.0 ครบ 71/71 สัญลักษณ์)
+- ตรวจสอบ `classes.dex` และ `mapping.txt` หลัง R8 ด้วย `dexdump` ยืนยันคลาสและฟิลด์ของ `uniffi.khiankrub_ffi.*` และ `com.sun.jna.*` ครบถ้วน 100%
+- ผ่าน `assembleRelease` (APK ทั้ง 5 ไฟล์ + `apksigner verify` v1/v2/v3 ครบ) และ `bundleRelease` (`.aab` + `jarsigner -verify`)
+
+---
+
 ## [0.21.1-android.25] - 2026-12-07
 
 ### แก้ไขปัญหา (Fixed — กดค้างบรรทัดเปล่าเพื่อวางรูปภาพ/ข้อความได้ทันที)
