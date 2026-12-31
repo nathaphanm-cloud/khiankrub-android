@@ -105,6 +105,7 @@ internal fun nextTabKind(current: String): String {
 internal fun tabKindThaiLabel(kind: String): String = when (kind) {
     "center" -> "แท็บกลาง"
     "right" -> "แท็บขวา"
+    "rightMargin" -> "แท็บขวาชิดขอบ"
     "decimal" -> "แท็บทศนิยม"
     "bar" -> "แท็บเส้นกั้น"
     else -> "แท็บซ้าย"
@@ -115,6 +116,7 @@ internal fun tabLeaderThaiLabel(leader: String): String = when (leader) {
     "hyphen" -> "ขีด ---"
     "underscore" -> "เส้นใต้ ___"
     "middleDot" -> "จุดกลาง ···"
+    "middleLine" -> "เส้นกลาง ───"
     else -> "ไม่มีเส้นนำ"
 }
 
@@ -165,7 +167,7 @@ private fun DrawScope.drawTabGlyph(
             drawLine(color, Offset(x, stemTop), Offset(x, baseY), strokeWidth = strokePx, cap = StrokeCap.Square)
             drawLine(color, Offset(x, baseY), Offset(x + foot, baseY), strokeWidth = strokePx, cap = StrokeCap.Square)
         }
-        "right" -> {
+        "right", "rightMargin" -> {
             drawLine(color, Offset(x, stemTop), Offset(x, baseY), strokeWidth = strokePx, cap = StrokeCap.Square)
             drawLine(color, Offset(x - foot, baseY), Offset(x, baseY), strokeWidth = strokePx, cap = StrokeCap.Square)
         }
@@ -1160,6 +1162,7 @@ internal fun TabsSettingsSheet(
         "left" to "ซ้าย",
         "center" to "กลาง",
         "right" to "ขวา",
+        "rightMargin" to "ขวาชิดขอบ",
         "decimal" to "ทศนิยม",
         "bar" to "เส้นกั้น",
     )
@@ -1168,6 +1171,8 @@ internal fun TabsSettingsSheet(
         "dot" to "จุด . . .",
         "hyphen" to "ขีด ---",
         "underscore" to "เส้นใต้ ___",
+        "middleDot" to "จุดกลาง ···",
+        "middleLine" to "เส้นกลาง ───",
     )
     val defaultTabPresets = listOf(
         36.0f to "1.27 ซม. (0.5\")",
@@ -1298,10 +1303,14 @@ internal fun TabsSettingsSheet(
             )
             Button(
                 onClick = {
-                    val parsed = posInput.replace(',', '.').trim().toFloatOrNull()
-                    if (parsed != null && parsed.isFinite() && parsed >= 0f) {
-                        val pt = (parsed * unitFactor).coerceIn(0f, ruler.colWidthPt.coerceAtLeast(36f))
-                        onAddTab(pt, chosenAlign, chosenLeader)
+                    if (chosenAlign == "rightMargin") {
+                        onAddTab(ruler.colWidthPt.coerceAtLeast(36f), chosenAlign, chosenLeader)
+                    } else {
+                        val parsed = posInput.replace(',', '.').trim().toFloatOrNull()
+                        if (parsed != null && parsed.isFinite() && parsed >= 0f) {
+                            val pt = (parsed * unitFactor).coerceIn(0f, ruler.colWidthPt.coerceAtLeast(36f))
+                            onAddTab(pt, chosenAlign, chosenLeader)
+                        }
                     }
                 },
                 colors = ButtonDefaults.buttonColors(containerColor = KhianKrubColors.BandNavy),

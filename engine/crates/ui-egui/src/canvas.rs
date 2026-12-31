@@ -33,6 +33,39 @@ const EDGE_MAX_DT: f32 = 0.1;
 /// are rendered again when they come back.
 const TEXTURE_KEEP_SCREENS: f32 = 3.0;
 
+/// A zoom still going on counts as one gesture while its steps come closer than this (seconds).
+const ZOOM_SETTLE: f64 = 0.12;
+
+/// During a zoom gesture the pages' pictures are stretched instead of drawn again in every frame,
+/// which takes too long to look smooth; they are drawn sharp as soon as it stops, and on the way
+/// when they would be stretched too far.
+#[derive(Clone, Copy, Debug, Default)]
+struct ZoomRun {
+    /// When the zoom last changed.
+    at: Option<f64>,
+    going: bool,
+    /// The zoom the pages were last drawn at.
+    drawn: f32,
+}
+
+impl ZoomRun {
+    /// The zoom to draw the pages at, when they are shown at `scale`.
+    fn hold(&mut self, scale: f32, changed: bool, now: f64) -> f32 {
+        let close = self.at.is_some_and(|t| (0.0..ZOOM_SETTLE).contains(&(now - t)));
+        if changed {
+            self.going = close;
+            self.at = Some(now);
+        } else if !close {
+            self.going = false;
+        }
+        let stretch = scale / self.drawn;
+        if !(self.going && (0.55..=1.6).contains(&stretch)) {
+            self.drawn = scale;
+        }
+        self.drawn
+    }
+}
+
 pub struct CanvasState {
     textures: HashMap<usize, (u64, TextureHandle)>,
     /// Visible full-resolution tiles of pages too tall for one GPU texture.
@@ -43,6 +76,15 @@ pub struct CanvasState {
     /// revision: finding out walks every paragraph, too slow for every frame (#811).
     markup_facts: std::cell::Cell<Option<((u64, u64), [bool; 3])>>,
     pub scroll_to_caret: bool,
+    /// A message bar (a new version, recovery drafts, a missing font) is shown under the ribbon, so
+    /// the canvas starts below it instead of under the ribbon overlay.
+    pub below_message_bar: bool,
+    /// The room the floating side panels take beside the page, in this frame and the last.
+    pub sides: krub_glass::Sides,
+    last_sides: krub_glass::Sides,
+    zoom_run: ZoomRun,
+    /// How many times a page (or a part of one) was drawn into a picture.
+    pub(crate) pages_drawn: usize,
     /// A heading navigation click aligns its page against the navigation pane, not just visible.
     pub(crate) nav_to_caret: bool,
     /// Touchpad travel not yet converted to an entire reading-column turn.
@@ -115,6 +157,8 @@ pub struct CanvasState {
     pub(crate) obj_drag: Option<crate::objects::ObjectDrag>,
     /// Crop mode (Picture Format › Crop) is on for the picture here (`crop`).
     pub(crate) crop: Option<wordcraft_doc::Pos>,
+    /// Rotate This Page is asking whether to turn the marked pages, or has just turned them.
+    pub(crate) rotate_page: Option<crate::rotate_page::Notice>,
     /// A crop handle being dragged.
     pub(crate) crop_drag: Option<crate::crop::CropDrag>,
     /// An ink stroke being drawn with a pen (Draw tab).
@@ -144,12 +188,15 @@ pub struct CanvasState {
     /// The selected balloon shows a reply field.
     pub(crate) balloon_reply: bool,
     /// The selected balloon's height last frame (screen points), for its click area.
-    balloon_h: f32,
+    pub(crate) balloon_h: f32,
     /// Screen rects of the comment balloons last frame (for the control channel and tests).
     pub balloon_rects: Vec<(u32, Rect)>,
     /// Screen rects of the comment markers last frame: a narrow window shows them at the page's
     /// edge instead of the comment column ([`compact_comments`]).
     pub comment_markers: Vec<(u32, Rect)>,
+    /// Screen rect of the table of contents' tab last frame ([`crate::toc_frame`]): presses
+    /// there belong to its buttons.
+    pub toc_tab: Option<Rect>,
     /// A paste event arrived since the last Mod+V release (see `keys::canvas_events`).
     pub(crate) pasted: bool,
     /// Draw Table or Eraser is on (`table_pen`): presses draw instead of moving the caret.
@@ -218,6 +265,11 @@ impl Default for CanvasState {
             page_keys: PageKeys::default(),
             markup_facts: std::cell::Cell::new(None),
             scroll_to_caret: true,
+            below_message_bar: false,
+            sides: Default::default(),
+            last_sides: Default::default(),
+            zoom_run: ZoomRun::default(),
+            pages_drawn: 0,
             nav_to_caret: false,
             read_wheel_accum: 0.0,
             read_viewport: None,
@@ -251,6 +303,7 @@ impl Default for CanvasState {
             context_synonyms: None,
             obj_drag: None,
             crop: None,
+            rotate_page: None,
             crop_drag: None,
             ink: None,
             erasing: None,
@@ -279,6 +332,7 @@ impl Default for CanvasState {
             balloon_h: 0.0,
             balloon_rects: Vec::new(),
             comment_markers: Vec::new(),
+            toc_tab: None,
             table_tool: None,
             painting: None,
             table_stroke: None,
@@ -526,6 +580,50 @@ fn place_pages(sizes: &[(f32, f32)], markup: f32, scale: f32, cols: usize, min_c
     (rects, vec2(content_w, y.max(avail.y)), most)
 }
 
+/// Book Pages (BOOKVIEW.1): the first page (the cover) alone in the right-hand slot of its row,
+/// then the rest in facing pairs (2–3, 4–5…), as a printed book opens. Each row is centred as a
+/// pair, so the cover sits right above the right-hand pages; pages of different heights are
+/// centred on their row. Returns what [`place_pages`] returns.
+fn place_book_pages(sizes: &[(f32, f32)], markup: f32, scale: f32, avail: egui::Vec2) -> (Vec<Rect>, egui::Vec2, usize) {
+    let scale = if scale.is_finite() { scale.clamp(0.01, 10.0) } else { PX_PER_PT };
+    let markup = if markup.is_finite() { markup.clamp(0.0, 10_000.0) } else { 0.0 };
+    let avail = vec2(if avail.x.is_finite() { avail.x.max(0.0) } else { 0.0 }, if avail.y.is_finite() { avail.y.max(0.0) } else { 0.0 });
+    let sizes: Vec<(f32, f32)> = sizes.iter().map(|&(w, h)| (sane_dim(w, 1e5), sane_dim(h, 1e6))).collect();
+    let slot = |w: f32| (w + markup) * scale;
+    // Rows: the cover, then pairs. Each row has an empty left slot as wide as `lead` (the cover's
+    // missing partner, as wide as the cover), its width and its height on screen.
+    let mut rows: Vec<(std::ops::Range<usize>, f32, f32, f32)> = Vec::new();
+    if let Some(&(w, h)) = sizes.first() {
+        let lead = slot(w) + GAP;
+        rows.push((0..1, lead, lead + slot(w), h * scale));
+    }
+    let mut i = 1;
+    while i < sizes.len() {
+        let end = (i + 2).min(sizes.len());
+        let row = sizes.get(i..end).unwrap_or_default();
+        let w = row.iter().map(|&(pw, _)| slot(pw)).sum::<f32>() + GAP * (row.len().saturating_sub(1)) as f32;
+        let h = row.iter().map(|&(_, ph)| ph * scale).fold(0.0f32, f32::max);
+        rows.push((i..end, 0.0, w, h));
+        i = end;
+    }
+    let widest = rows.iter().map(|r| r.2).fold(0.0f32, f32::max);
+    let content_w = (widest + 2.0 * GAP).max(avail.x);
+    let mut rects = Vec::with_capacity(sizes.len());
+    let mut y = GAP;
+    for (range, lead, row_w, row_h) in &rows {
+        // A lone last page stays on the left, as the left-hand page of its spread.
+        let pair_w = if range.len() == 1 && *lead == 0.0 { 2.0 * row_w + GAP } else { *row_w };
+        let mut x = (content_w - pair_w) / 2.0 + lead;
+        for &(w, ph) in sizes.get(range.clone()).unwrap_or_default() {
+            rects.push(Rect::from_min_size(pos2(x, y + (row_h - ph * scale) / 2.0), vec2(w * scale, ph * scale)));
+            x += slot(w) + GAP;
+        }
+        y += row_h + GAP;
+    }
+    let most = if sizes.len() > 1 { 2 } else { 1 };
+    (rects, vec2(content_w, y.max(avail.y)), most)
+}
+
 /// Reading columns use readable text at the user's chosen zoom. The window holds roughly 3–5
 /// narrow, full-height columns, and a resize reflows the text, not just the paper scale.
 fn reading_size(avail: egui::Vec2, scale: f32, requested: Option<f32>) -> (f32, f32) {
@@ -661,10 +759,12 @@ pub fn geometry(app: &WordApp, l: &DocLayout, avail: egui::Vec2) -> Geometry {
         let bands = rects.iter().map(|r| (0.0, r.height())).collect();
         return Geometry { rects, size, scale, cols: sizes.len().max(1), bands };
     }
+    let top_inset = crate::ribbon::canvas_top_inset(app);
+    let fit_h = (avail.y - top_inset).max(72.0);
     match v.fit.as_str() {
         "pageWidth" => scale = ((avail.x - 2.0 * GAP - 20.0) / maxw).clamp(0.1, 6.0),
-        "onePage" => scale = ((avail.y - 2.0 * GAP) / maxh).min((avail.x - 2.0 * GAP) / maxw).clamp(0.05, 6.0),
-        "multiplePages" => scale = ((avail.y - 2.0 * GAP) / maxh).min((avail.x - 3.0 * GAP) / (2.0 * maxw)).clamp(0.05, 6.0),
+        "onePage" => scale = ((fit_h - 2.0 * GAP) / maxh).min((avail.x - 2.0 * GAP) / maxw).clamp(0.05, 6.0),
+        "multiplePages" => scale = ((fit_h - 2.0 * GAP) / maxh).min((avail.x - 3.0 * GAP) / (2.0 * maxw)).clamp(0.05, 6.0),
         _ => {}
     }
     if web {
@@ -685,15 +785,24 @@ pub fn geometry(app: &WordApp, l: &DocLayout, avail: egui::Vec2) -> Geometry {
     };
     // As many across as the narrowest pages allow; wider (landscape) pages take fewer in their row.
     let minw = l.pages.iter().map(|p| sane_dim(p.w, 1e5)).fold(f32::INFINITY, f32::min).min(maxw - markup).max(1.0) + markup;
-    let cap = columns_for(avail.x, minw * scale, l.pages.len(), min_cols, auto);
+    // While a side panel slides, as many as will fit once it stops, so the rows change once.
+    let cap = columns_for(avail.x + app.canvas.sides.to_come(), minw * scale, l.pages.len(), min_cols, auto);
     let sizes: Vec<(f32, f32)> = l.pages.iter().map(|p| (p.w, p.h)).collect();
-    let (mut rects, mut size, cols) = place_pages(&sizes, markup, scale, cap, min_cols, avail);
+    let book = v.multi_page && v.book_pages && min_cols == 2;
+    let (mut rects, mut size, cols) =
+        if book { place_book_pages(&sizes, markup, scale, avail) } else { place_pages(&sizes, markup, scale, cap, min_cols, avail) };
     let mut bands: Vec<(f32, f32)> = rects.iter().map(|r| (0.0, r.height())).collect();
     if hide_white_space {
         let bodies: Vec<(f32, f32)> = l.pages.iter().map(|p| (p.body.y, p.body.bottom())).collect();
         let (r, b, h) = collapse_white_space(&rects, &bodies, scale, avail.y);
         (rects, bands) = (r, b);
         size.y = h;
+    }
+    if top_inset > 0.0 {
+        for r in &mut rects {
+            *r = r.translate(vec2(0.0, top_inset));
+        }
+        size.y += top_inset;
     }
     Geometry { rects, size, scale, cols, bands }
 }
@@ -711,7 +820,8 @@ pub fn sync_fit_zoom(app: &mut WordApp, scale: f32) {
 }
 
 /// Fingerprint of everything outside the layout that changes how pages render: the view's
-/// marks and markup, dark mode, the page colour and watermark, header/body dimming, the media.
+/// marks and markup, dark mode, the page colour, watermark and official marks, header/body
+/// dimming, the media.
 /// Taken once per frame.
 fn view_key(app: &WordApp, dim_body: bool) -> u64 {
     let mut h = std::collections::hash_map::DefaultHasher::new();
@@ -721,8 +831,8 @@ fn view_key(app: &WordApp, dim_body: bool) -> u64 {
     dim_body.hash(&mut h);
     hides_body(app, dim_body).hash(&mut h);
     editing_box(app).hash(&mut h);
-    format!("{:?}{:?}{:?}", app.session.doc.settings.page_color, app.session.doc.settings.page_picture, app.session.doc.settings.watermark)
-        .hash(&mut h);
+    let st = &app.session.doc.settings;
+    format!("{:?}{:?}{:?}{:?}", st.page_color, st.page_picture, st.watermark, st.official_marks).hash(&mut h);
     app.session.doc.media.len().hash(&mut h);
     h.finish()
 }
@@ -879,6 +989,55 @@ fn drawing_grid(body: wordcraft_geom::Rect, step: (f32, f32)) -> (Vec<f32>, Vec<
     (axis(body.x, body.w, step.0), axis(body.y, body.h, step.1))
 }
 
+/// The text-boundary segments to draw on a page, in document points: the edges of the body
+/// rect minus the parts a printed border (a table's, a paragraph's) runs along. Word draws its
+/// text boundaries under the text, so a full-width table with borders at the margin shows its
+/// own black lines; drawn over them, the grey guide made those borders look grey.
+fn text_boundary_segments(page: &Page) -> Vec<(wordcraft_geom::Point, wordcraft_geom::Point)> {
+    use wordcraft_geom::Point;
+    // A border this close to the boundary (points, beyond its half width) hides it there: the
+    // guide is drawn just outside the text area, a hair away from a border on the margin.
+    const NEAR: f32 = 1.5;
+    let b = page.body;
+    // (horizontal, coordinate, start, end) for each edge.
+    let edges = [(true, b.y, b.x, b.right()), (true, b.bottom(), b.x, b.right()), (false, b.x, b.y, b.bottom()), (false, b.right(), b.y, b.bottom())];
+    let mut segs = Vec::new();
+    for (horizontal, at, a, z) in edges {
+        let mut covers: Vec<(f32, f32)> = page
+            .items
+            .iter()
+            .filter_map(|it| match it {
+                Placed::Rule { x0, y0, x1, y1, border } if border.is_visible() => {
+                    let (c0, c1, s0, s1) = if horizontal { (*y0, *y1, *x0, *x1) } else { (*x0, *x1, *y0, *y1) };
+                    let near = NEAR + border.width.max(0.0) / 2.0;
+                    ((c0 - at).abs() <= near && (c1 - at).abs() <= near).then_some((s0.min(s1), s0.max(s1)))
+                }
+                _ => None,
+            })
+            .collect();
+        covers.sort_by(|p, q| p.0.total_cmp(&q.0));
+        let mut from = a;
+        let mut push = |from: f32, to: f32| {
+            if to - from > 0.5 {
+                segs.push(if horizontal { (Point::new(from, at), Point::new(to, at)) } else { (Point::new(at, from), Point::new(at, to)) });
+            }
+        };
+        for (c0, c1) in covers {
+            if c0 > from {
+                push(from, c0.min(z));
+            }
+            from = from.max(c1);
+            if from >= z {
+                break;
+            }
+        }
+        if from < z {
+            push(from, z);
+        }
+    }
+    segs
+}
+
 /// The cells Table Layout › View Gridlines outlines on a page: the body's tables and the
 /// header's and footer's (#1628), skipping cells covered by a merge.
 fn gridline_cells(page: &Page) -> impl Iterator<Item = wordcraft_geom::Rect> + '_ {
@@ -983,7 +1142,16 @@ fn drawing_grid_step(spacing: f32, scale: f32) -> f32 {
 
 pub fn show(app: &mut WordApp, ui: &mut Ui) {
     let t = Tokens::get(ui.ctx());
-    let full = ui.available_rect_before_wrap();
+    let mut full = ui.available_rect_before_wrap();
+    // The page runs under the floating side panels, with room for them at its sides. Reading
+    // columns turn a window's width at a time, so they stay between the panels (where those will
+    // be once they stop sliding, so the text flows again only once).
+    let mut sides = app.canvas.sides;
+    if app.session.view.read_mode {
+        full.min.x += sides.left_to;
+        full.max.x = (full.max.x - sides.right_to).max(full.min.x);
+        sides = Default::default();
+    }
     // Full pagination is expensive. During a resize keep the already laid-out columns and
     // reflow once the viewport has been stable briefly; ordinary reading controls update now.
     const RESIZE_SETTLE: f64 = 0.16;
@@ -1030,6 +1198,7 @@ pub fn show(app: &mut WordApp, ui: &mut Ui) {
         app.canvas.alt_code.clear();
     }
     crate::ink::replay_tick(app, ui.ctx());
+    crate::rotate_page::follow(app);
     let layout = app.session.layout();
     if let Some(anchor) = reflow_anchor
         && let Some(page) = reading_anchor_page(&layout, &anchor)
@@ -1042,15 +1211,25 @@ pub fn show(app: &mut WordApp, ui: &mut Ui) {
     let dark_page = app.session.view.dark_mode;
     let dark_paper = wordcraft_render::DARK_PAPER;
     let show_ruler = app.session.view.ruler && app.session.view.mode == wordcraft_layout::ViewMode::Print && !app.session.view.read_mode;
-    let (hruler, vruler, area) = if show_ruler {
-        let h = Rect::from_min_max(pos2(full.min.x + RULER, full.min.y), pos2(full.max.x, full.min.y + RULER));
-        let v = Rect::from_min_max(pos2(full.min.x, full.min.y + RULER), pos2(full.min.x + RULER, full.max.y));
-        (Some(h), Some(v), Rect::from_min_max(pos2(full.min.x + RULER, full.min.y + RULER), full.max))
-    } else {
-        (None, None, full)
-    };
-    app.canvas.canvas_rect = Some(area);
-    // Ctrl/⌘ + wheel (and trackpad pinch) zooms the document, like Word. egui reports both as a
+    // Either ruler can be left out (RULER.2): the horizontal one keeps the tab-selector corner
+    // at its left, the vertical one runs the full height when it's alone.
+    let (show_h, show_v) = (show_ruler && app.session.view.ruler_horizontal, show_ruler && app.session.view.ruler_vertical);
+    let overlay_h = crate::ribbon::canvas_overlay_height(app);
+    let top = if show_h { overlay_h + RULER } else { 0.0 };
+    let left = if show_v { RULER } else { 0.0 };
+    // The part of the canvas no panel covers: the rulers and the scroll bars stay in it.
+    let x0 = full.min.x + sides.left;
+    let x1 = (full.max.x - sides.right).max(x0 + left);
+    let hruler = show_h.then(|| Rect::from_min_max(pos2(x0 + RULER, full.min.y + overlay_h), pos2(x1, full.min.y + overlay_h + RULER)));
+    let vruler = show_v.then(|| Rect::from_min_max(pos2(x0, full.min.y + top.max(overlay_h)), pos2(x0 + RULER, full.max.y)));
+    let y0 = full.min.y + if show_h { top } else { 0.0 };
+    // Room at the pages' left for the panel and the vertical ruler, and at their right.
+    let inset_l = if sides.left > 0.0 { sides.left + left } else { 0.0 };
+    let inset_r = sides.right;
+    let area = Rect::from_min_max(pos2(if sides.left > 0.0 { full.min.x } else { full.min.x + left }, y0), full.max);
+    let clear = Rect::from_min_max(pos2(x0 + left, y0), pos2(x1, full.max.y));
+    app.canvas.canvas_rect = Some(clear);
+    // Ctrl + wheel (and trackpad pinch) zooms the document; ⌘ + scroll doesn't (`command_wheel_scrolls`). egui reports both as a
     // zoom factor and doesn't scroll for them. Start from the shown scale so fit modes zoom too.
     // With animation effects off the wheel zooms in whole steps, each at once.
     let animate = app.animations_on();
@@ -1067,8 +1246,41 @@ pub fn show(app: &mut WordApp, ui: &mut Ui) {
         let id = if reading { "view.readTextSize" } else { "view.zoom" };
         let _ = app.run(id, json!({"value": pct}));
     }
-    let avail = if app.session.view.read_mode { area.size() } else { area.size() - vec2(14.0, 0.0) };
-    let geo = geometry(app, &layout, avail);
+    let sides_before = std::mem::replace(&mut app.canvas.last_sides, sides);
+    // A fit zoom follows the room beside a sliding panel: keep the line at the top of the view.
+    if zoom_anchor.is_none() && sides != sides_before && !app.session.view.fit.is_empty() && app.canvas.scroll_offset.y > 1.0 {
+        let p = pos2(clear.center().x, area.min.y + crate::ribbon::canvas_top_inset(app) + 1.0);
+        zoom_anchor = page_at(&app.canvas.page_rects, &layout, app.canvas.scale, p).map(|at| (p, at));
+    }
+    let avail = if app.session.view.read_mode { area.size() } else { vec2(clear.width() - 14.0, clear.height()) };
+    let mut geo = geometry(app, &layout, avail);
+    if inset_l > 0.0 || inset_r > 0.0 {
+        for r in &mut geo.rects {
+            *r = r.translate(vec2(inset_l, 0.0));
+        }
+        geo.size.x += inset_l + inset_r;
+    }
+    // The fits leave 14 points for the scroll bar at the right. It lies over the page now, so a
+    // page with room to spare is in the very middle.
+    let spare = area.width() - geo.size.x;
+    if !app.session.view.read_mode && spare > 0.0 {
+        for r in &mut geo.rects {
+            *r = r.translate(vec2(spare / 2.0, 0.0));
+        }
+        geo.size.x += spare;
+    }
+    // The zoom the pages are drawn at. While a fit zoom follows a sliding panel it is the one it
+    // ends at, so they are drawn once and not for every step.
+    let raster = if sides.moving() && !app.session.view.fit.is_empty() {
+        geometry(app, &layout, avail + vec2(sides.to_come(), 0.0)).scale
+    } else {
+        let (now, changed) = (ui.input(|i| i.time), (geo.scale - app.canvas.scale).abs() > 1e-6);
+        let hold = app.canvas.zoom_run.hold(geo.scale, changed, now);
+        if hold != geo.scale {
+            ui.ctx().request_repaint_after(std::time::Duration::from_secs_f64(ZOOM_SETTLE));
+        }
+        hold
+    };
     // A pane or toolbar resize changes the reachable last column immediately. Navigation must
     // clamp against this frame's geometry, not the previous frame's scroll maximum.
     if app.session.view.read_mode {
@@ -1095,6 +1307,15 @@ pub fn show(app: &mut WordApp, ui: &mut Ui) {
     } else {
         false
     };
+    // A page wider than its room, scrolled sideways, stays where it is while the left panel slides.
+    if sides.left != sides_before.left
+        && app.canvas.scroll_offset.x > 0.5
+        && app.canvas.scroll_request.is_none()
+        && let Some(vp) = app.canvas.viewport
+    {
+        app.canvas.scroll_max = (geo.size - vec2(area.width(), vp.height())).max(egui::Vec2::ZERO);
+        app.canvas.scroll_request = Some(app.canvas.scroll_offset + vec2(sides.left - sides_before.left, 0.0));
+    }
     // Zooming or resizing reflowed the pages into a different number of columns: the caret's page
     // moved, so bring it back into view rather than leave the reader somewhere else. A zoom at the
     // pointer keeps the reader where the pointer is instead.
@@ -1114,13 +1335,16 @@ pub fn show(app: &mut WordApp, ui: &mut Ui) {
         app.session.page_hint = c.page;
     }
     let mut scroll_target: Option<Rect> = None;
+    // The ribbon covers the top of the canvas and the panels its sides: a caret brought into view
+    // must land clear of them.
+    let covered = crate::ribbon::canvas_top_inset(app);
     if app.canvas.nav_to_caret {
         app.canvas.read_target_page = None;
         if let Some(c) = caret
             && let Some(pr) = geo.rects.get(c.page)
         {
-            let x = (pr.left() - GAP).max(0.0);
-            let y = if app.session.view.read_mode { 0.0 } else { (pr.top() + c.top * geo.scale - 40.0).max(0.0) };
+            let x = (pr.left() - GAP - inset_l).max(0.0);
+            let y = if app.session.view.read_mode { 0.0 } else { (pr.top() + c.top * geo.scale - 40.0 - covered).max(0.0) };
             app.canvas.scroll_request = Some(vec2(x, y));
         }
         app.canvas.nav_to_caret = false;
@@ -1145,7 +1369,8 @@ pub fn show(app: &mut WordApp, ui: &mut Ui) {
             pos2(pr.min.x + c.x * geo.scale, pr.min.y + c.top * geo.scale),
             vec2((c.width * geo.scale).max(2.0), c.height * geo.scale),
         );
-        scroll_target = Some(r.expand2(vec2(40.0, 60.0)));
+        let r = r.expand2(vec2(40.0, 60.0));
+        scroll_target = Some(Rect::from_min_max(pos2(r.min.x - inset_l, r.min.y - covered), pos2(r.max.x + inset_r, r.max.y)));
     }
     app.canvas.scroll_to_caret = false;
     let mut origin = area.min;
@@ -1192,9 +1417,9 @@ pub fn show(app: &mut WordApp, ui: &mut Ui) {
     let auto_delta = if !app.session.view.read_mode
         && app.canvas.drag_selecting()
         && down
-        && let Some(vp) = app.canvas.viewport
         && let Some(p) = pointer
     {
+        let vp = clear;
         vec2(edge_scroll(p.x, vp.min.x, vp.max.x, dt), edge_scroll(p.y, vp.min.y, vp.max.y, dt))
     } else {
         egui::Vec2::ZERO
@@ -1207,15 +1432,16 @@ pub fn show(app: &mut WordApp, ui: &mut Ui) {
         app.canvas.auto_scroll.update(ui, area)
     };
     let delta = wheel_delta + auto_delta + middle_delta;
+    // The page runs clear to the window's edges, in the gaps beside the panels and under the
+    // glass: egui's fade there would wash it out.
+    ui_area.spacing_mut().scroll.fade.strength = 0.0;
     let mut scroll_area = egui::ScrollArea::both()
         .id_salt("canvas_scroll")
         .auto_shrink([false, false])
         // Bringing the caret into view glides there, or jumps with animation effects off.
         .animated(animate)
+        .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
         .scroll_source(egui::scroll_area::ScrollSource { mouse_wheel: false, ..Default::default() });
-    if app.session.view.read_mode {
-        scroll_area = scroll_area.scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden);
-    }
     if delta != egui::Vec2::ZERO || app.canvas.scroll_request.is_some() || app.session.view.read_mode {
         let before = app.canvas.scroll_offset;
         let step = app.session.view.read_width * geo.scale + GAP;
@@ -1257,13 +1483,17 @@ pub fn show(app: &mut WordApp, ui: &mut Ui) {
         let mut rects = Vec::with_capacity(geo.rects.len());
         let content_origin = ui.min_rect().min;
         let view = view_key(app, dim_body);
+        // The gold frame of the table of contents, a table of figures or a caption while the
+        // caret is in it ([`crate::toc_frame`]).
+        let toc = crate::toc_frame::shown_range(app);
+        let mut toc_frames: Vec<Rect> = Vec::new();
         for (i, pr) in geo.rects.iter().enumerate() {
             let sr = pr.translate(content_origin.to_vec2());
             let Some(page) = layout.pages.get(i) else { continue };
             let (band_top, band_bot) = geo.bands.get(i).copied().unwrap_or((0.0, sr.height()));
             // A Web/Draft page can be arbitrarily tall. Shrinking the whole page into one GPU
             // texture makes the text blurry; split those pages into native-resolution tiles.
-            let width_scale = (geo.scale * ppp).min(max_tex / page.w.max(1.0)).max(0.05);
+            let width_scale = (raster * ppp).min(max_tex / page.w.max(1.0)).max(0.05);
             let tiled = page.h.clamp(1.0, 1e6) * width_scale > max_tex;
             let scale_px = if tiled { width_scale } else { width_scale.min(max_tex / page.h.clamp(1.0, 1e6)).max(0.05) };
             let tile_height_px = TILE_HEIGHT_PX.min(max_tex as usize).max(1);
@@ -1423,6 +1653,14 @@ pub fn show(app: &mut WordApp, ui: &mut Ui) {
                     }
                 }
             }
+            if let Some(fr) = toc.and_then(|range| crate::toc_frame::page_frame(page, range)) {
+                let r = Rect::from_min_size(
+                    pos2(visual_sr.min.x + fr.x * page_scale, visual_sr.min.y + fr.y * page_scale),
+                    vec2(fr.w * page_scale, fr.h * page_scale),
+                );
+                crate::toc_frame::paint_frame(&painter, r);
+                toc_frames.push(r);
+            }
             // View › Gridlines: the drawing grid over the text area (Print Layout, on screen only).
             if gridlines_shown(app) {
                 let step = grid_step(app, page, page_scale);
@@ -1442,11 +1680,30 @@ pub fn show(app: &mut WordApp, ui: &mut Ui) {
             // View › Text Boundaries: a thin grey outline around the text area, inside the margins
             // (Print Layout, on screen only).
             if app.session.view.text_boundaries && app.session.view.mode == wordcraft_layout::ViewMode::Print && !app.session.view.read_mode {
-                let area = Rect::from_min_max(
-                    pos2(visual_sr.min.x + page.body.x * page_scale, visual_sr.min.y + page.body.y * page_scale),
-                    pos2(visual_sr.min.x + page.body.right() * page_scale, visual_sr.min.y + page.body.bottom() * page_scale),
-                );
-                painter.rect_stroke(area, 0.0, Stroke::new(1.0, t.border_strong), egui::StrokeKind::Outside);
+                // Not over a border on the margin (a full-width table's), which stays black.
+                let (body, at) = (page.body, |p: wordcraft_geom::Point| pos2(visual_sr.min.x + p.x * page_scale, visual_sr.min.y + p.y * page_scale));
+                // Half a pixel outside the text area, as an outside stroke of its rect.
+                let out = |p: wordcraft_geom::Point| {
+                    let q = at(p);
+                    let dx = if (p.x - body.x).abs() < 0.01 {
+                        -0.5
+                    } else if (p.x - body.right()).abs() < 0.01 {
+                        0.5
+                    } else {
+                        0.0
+                    };
+                    let dy = if (p.y - body.y).abs() < 0.01 {
+                        -0.5
+                    } else if (p.y - body.bottom()).abs() < 0.01 {
+                        0.5
+                    } else {
+                        0.0
+                    };
+                    pos2(q.x + dx, q.y + dy)
+                };
+                for (a, b) in text_boundary_segments(page) {
+                    painter.line_segment([out(a), out(b)], Stroke::new(1.0, t.border_strong));
+                }
             }
             // Table Layout › View Gridlines: table cell outlines (on screen only).
             if app.session.view.table_gridlines {
@@ -1465,7 +1722,9 @@ pub fn show(app: &mut WordApp, ui: &mut Ui) {
                 painter.rect_filled(Rect::from_min_max(pos2(pair[0].min.x, y), pos2(pair[0].max.x, y + SEAM)), 0.0, t.border_strong);
             }
         }
+        app.canvas.pages_drawn += rendered;
         if rendered > 0 {
+            app.glass.content_changed();
             app.canvas.render_ms = crate::now_ms() - t0;
         }
         // Drop textures of pages that no longer exist, and of pages scrolled well out of view
@@ -1476,6 +1735,7 @@ pub fn show(app: &mut WordApp, ui: &mut Ui) {
         app.canvas.textures.retain(|k, _| *k < n && geo.rects.get(*k).is_some_and(|r| r.translate(content_origin.to_vec2()).intersects(near)));
         app.canvas.tiles.retain(|id, _| visible_tile_keys.contains(id));
         app.canvas.page_rects = rects.clone();
+        app.canvas.toc_tab = toc.and_then(|(_, _, kind)| crate::toc_frame::tab(app, ui, &toc_frames, kind));
         let view_rect = ui.clip_rect();
         if floating_comments(app) {
             // Its own layer, so presses on the card never reach the canvas under it.
@@ -1483,6 +1743,7 @@ pub fn show(app: &mut WordApp, ui: &mut Ui) {
             egui::Area::new(egui::Id::new("floating_comment")).order(egui::Order::Foreground).fixed_pos(Pos2::ZERO).sense(Sense::hover()).show(
                 &ctx,
                 |aui| {
+                    let view_rect = view_rect.intersect(clear);
                     aui.set_clip_rect(view_rect);
                     let ap = aui.painter().clone();
                     balloons(app, aui, &ap, &rects, &layout, geo.scale, view_rect);
@@ -1491,8 +1752,11 @@ pub fn show(app: &mut WordApp, ui: &mut Ui) {
         } else {
             balloons(app, ui, &painter, &rects, &layout, geo.scale, view_rect);
         }
-        // Find › Reading Highlight.
-        let marks: Vec<(Pos, Pos)> = app.session.find_highlights().iter().take(5000).cloned().collect();
+        // Find › Reading Highlight, plus all matches while Navigation › Search has results.
+        let mut marks: Vec<(Pos, Pos)> = app.session.find_highlights().iter().take(5000).cloned().collect();
+        if marks.is_empty() && app.session.view.nav_pane && !app.session.find.results.is_empty() {
+            marks.extend(app.session.find.results.iter().take(5000).cloned());
+        }
         for (a, b) in &marks {
             for (pi, r) in layout.selection_rects(&app.session.doc, a, b, app.session.page_hint) {
                 if let Some(pr) = rects.get(pi) {
@@ -1520,7 +1784,7 @@ pub fn show(app: &mut WordApp, ui: &mut Ui) {
         } else {
             Vec::new()
         };
-        let visible_clip = ui.clip_rect();
+        let visible_clip = ui.clip_rect().intersect(clear);
         let mut screen_rects: Vec<Rect> = Vec::with_capacity(selected.len());
         for (pi, r) in selected {
             if let Some(pr) = rects.get(pi) {
@@ -1668,11 +1932,15 @@ pub fn show(app: &mut WordApp, ui: &mut Ui) {
         paint_text_drop(app, &painter, &t, &layout, &rects, geo.scale);
         paint_format_painter_cursor(app, &painter, &t, &rects);
         crate::table_mouse::paint(app, &painter, &t, &layout, &rects, geo.scale);
+        crate::rotate_page::paint(app, &painter, &rects);
         (resp, rects)
     });
     app.canvas.scroll_offset = out.state.offset;
-    crate::ink::replay_bar(app, ui, out.inner_rect);
+    crate::ink::replay_bar(app, ui, clear);
     app.canvas.scroll_max = (out.content_size - out.inner_rect.size()).max(egui::Vec2::ZERO);
+    if !app.session.view.read_mode {
+        paint_canvas_scrollbars(app, ui, clear, out.content_size - vec2(inset_l + inset_r, 0.0), &t);
+    }
     if app.session.view.read_mode {
         let step = app.session.view.read_width * geo.scale + GAP;
         if step.is_finite() && step > 0.0 {
@@ -1781,7 +2049,7 @@ pub fn show(app: &mut WordApp, ui: &mut Ui) {
             crate::number_select::select(app, story, path);
             app.canvas.context_issue = None;
             app.canvas.context_synonyms = None;
-        } else if let Some(pos) = layout.hit(page, x, y, app.session.sel.focus.story) {
+        } else if let Some(pos) = layout.hit(page, x, y, right_click_story(app, &layout, page, x, y)) {
             app.canvas.number_sel = None;
             let (a, b) = app.session.sel.ordered();
             if !(a <= pos && pos <= b) || app.session.sel.is_collapsed() {
@@ -1847,15 +2115,20 @@ pub fn show(app: &mut WordApp, ui: &mut Ui) {
     crate::table_pen::cursor(app, ui, &resp);
     app.canvas.auto_scroll.paint(ui, area);
     let _ = origin;
-    if let (Some(h), Some(v)) = (hruler, vruler) {
-        rulers(app, ui, h, v, &rects, &layout, geo.scale);
+    if hruler.is_some() || vruler.is_some() {
+        // The vertical ruler lies over the canvas beside a panel: presses on it aren't the page's.
+        if let Some(v) = vruler.filter(|_| inset_l > 0.0) {
+            ui.interact(v, egui::Id::new("krub_vruler_cover"), Sense::click_and_drag());
+        }
+        rulers(app, ui, hruler, vruler, &rects, &layout, geo.scale);
     }
     crate::mini_toolbar::track_dismissal(app, ui.ctx(), area);
     if let Some(sel) = app.canvas.mini_anchor
         && app.ui.mini_toolbar
     {
-        crate::mini_toolbar::show(app, ui.ctx(), sel, out.inner_rect);
+        crate::mini_toolbar::show(app, ui.ctx(), sel, out.inner_rect.intersect(clear));
     }
+    crate::rotate_page::bar(app, ui, out.inner_rect.intersect(clear));
     if app.session.view.read_mode {
         // Fixed navigation chrome, independent of the horizontally moving columns.
         let step = app.session.view.read_width * app.canvas.scale + GAP;
@@ -2324,6 +2597,7 @@ pub fn select_balloon(app: &mut WordApp, ctx: &egui::Context, id: u32) {
 /// A press over a balloon card belongs to the card, though the canvas under it also contains the pointer (#1013).
 fn over_balloon(app: &WordApp, p: Pos2) -> bool {
     app.canvas.balloon_rects.iter().chain(&app.canvas.comment_markers).any(|(_, r)| r.contains(p))
+        || app.canvas.toc_tab.is_some_and(|r| r.contains(p))
 }
 
 /// Leave the selected balloon, writing back what was typed in it (its fields may not be drawn
@@ -2369,6 +2643,140 @@ pub fn nearest_page(rects: &[Rect], p: Pos2) -> Option<usize> {
         }
     }
     best.map(|(i, _)| i)
+}
+
+/// Unified macOS-style auto-fade overlay pill scrollbars for the document canvas.
+///
+/// Starts strictly below the floating translucent ribbon bar (`canvas_top_inset`) so the
+/// scrollbar never runs underneath the top glass chrome.
+fn paint_canvas_scrollbars(app: &mut WordApp, ui: &mut Ui, viewport: Rect, content_size: egui::Vec2, t: &Tokens) {
+    let top_inset = crate::ribbon::canvas_top_inset(app);
+    let max_scroll = app.canvas.scroll_max;
+    let offset = app.canvas.scroll_offset;
+    let has_v = max_scroll.y > 0.5 && viewport.height() > top_inset + 32.0;
+    let has_h = max_scroll.x > 0.5 && viewport.width() > 32.0;
+    if !has_v && !has_h {
+        return;
+    }
+
+    let ctx = ui.ctx();
+    let now = ctx.input(|i| i.time);
+    let prev_id = egui::Id::new("krub_canvas_sb_prev_offset");
+    let prev_offset = ctx.data(|d| d.get_temp::<egui::Vec2>(prev_id)).unwrap_or(offset);
+    ctx.data_mut(|d| d.insert_temp(prev_id, offset));
+
+    let corner_pad = if has_v && has_h { 14.0 } else { 6.0 };
+
+    // Vertical scrollbar (strictly below ribbon!)
+    if has_v {
+        let track = Rect::from_min_max(
+            pos2(viewport.max.x - 14.0, viewport.min.y + top_inset + 4.0),
+            pos2(viewport.max.x - 2.0, viewport.max.y - corner_pad),
+        );
+        if track.height() > 20.0 {
+            let id = egui::Id::new("krub_canvas_vscroll");
+            let resp = ui.interact(track, id, Sense::click_and_drag());
+            let time_id = id.with("last_t");
+            let moved = (offset.y - prev_offset.y).abs() > 0.1;
+            let interacting = resp.hovered() || resp.dragged();
+            if moved || interacting {
+                ctx.data_mut(|d| d.insert_temp(time_id, now));
+            }
+            let last_t = ctx.data(|d| d.get_temp::<f64>(time_id)).unwrap_or(-10.0);
+            let age = (now - last_t).max(0.0);
+            let alpha = if interacting || age < 0.85 {
+                1.0_f32
+            } else if age < 1.15 {
+                ctx.request_repaint();
+                (1.0 - (age - 0.85) / 0.30) as f32
+            } else {
+                0.0
+            };
+            if age < 0.85 && !interacting {
+                ctx.request_repaint_after(std::time::Duration::from_millis(60));
+            }
+
+            let visible_frac = (viewport.height() / content_size.y.max(1.0)).clamp(0.05, 1.0);
+            let thumb_h = (track.height() * visible_frac).clamp(28.0_f32.min(track.height()), track.height());
+            let travel = (track.height() - thumb_h).max(0.0);
+            let thumb_y = track.min.y + if max_scroll.y > 0.0 { travel * (offset.y / max_scroll.y).clamp(0.0, 1.0) } else { 0.0 };
+
+            if resp.dragged() && travel > 0.0 {
+                let next_y = (offset.y + resp.drag_delta().y / travel * max_scroll.y).clamp(0.0, max_scroll.y);
+                app.canvas.scroll_request = Some(vec2(offset.x, next_y));
+            } else if resp.clicked()
+                && let Some(p) = resp.interact_pointer_pos()
+                && travel > 0.0
+            {
+                let frac = ((p.y - track.min.y - thumb_h * 0.5) / travel).clamp(0.0, 1.0);
+                app.canvas.scroll_request = Some(vec2(offset.x, frac * max_scroll.y));
+            }
+
+            if alpha > 0.01 {
+                let w = if interacting { 8.0 } else { 6.0 };
+                let x = track.max.x - w - 1.0;
+                let thumb = Rect::from_min_size(pos2(x, thumb_y), vec2(w, thumb_h));
+                let base_a = if interacting { 0.52 } else { 0.30 };
+                let a = (alpha * base_a * 255.0).round().clamp(0.0, 255.0) as u8;
+                let fill = if t.dark { Color32::from_white_alpha(a) } else { Color32::from_rgba_unmultiplied(15, 23, 42, a) };
+                ui.painter().rect_filled(thumb, egui::CornerRadius::same(4), fill);
+            }
+        }
+    }
+
+    // Horizontal scrollbar
+    if has_h {
+        let track = Rect::from_min_max(pos2(viewport.min.x + 6.0, viewport.max.y - 14.0), pos2(viewport.max.x - corner_pad, viewport.max.y - 2.0));
+        if track.width() > 20.0 {
+            let id = egui::Id::new("krub_canvas_hscroll");
+            let resp = ui.interact(track, id, Sense::click_and_drag());
+            let time_id = id.with("last_t");
+            let moved = (offset.x - prev_offset.x).abs() > 0.1;
+            let interacting = resp.hovered() || resp.dragged();
+            if moved || interacting {
+                ctx.data_mut(|d| d.insert_temp(time_id, now));
+            }
+            let last_t = ctx.data(|d| d.get_temp::<f64>(time_id)).unwrap_or(-10.0);
+            let age = (now - last_t).max(0.0);
+            let alpha = if interacting || age < 0.85 {
+                1.0_f32
+            } else if age < 1.15 {
+                ctx.request_repaint();
+                (1.0 - (age - 0.85) / 0.30) as f32
+            } else {
+                0.0
+            };
+            if age < 0.85 && !interacting {
+                ctx.request_repaint_after(std::time::Duration::from_millis(60));
+            }
+
+            let visible_frac = (viewport.width() / content_size.x.max(1.0)).clamp(0.05, 1.0);
+            let thumb_w = (track.width() * visible_frac).clamp(28.0_f32.min(track.width()), track.width());
+            let travel = (track.width() - thumb_w).max(0.0);
+            let thumb_x = track.min.x + if max_scroll.x > 0.0 { travel * (offset.x / max_scroll.x).clamp(0.0, 1.0) } else { 0.0 };
+
+            if resp.dragged() && travel > 0.0 {
+                let next_x = (offset.x + resp.drag_delta().x / travel * max_scroll.x).clamp(0.0, max_scroll.x);
+                app.canvas.scroll_request = Some(vec2(next_x, offset.y));
+            } else if resp.clicked()
+                && let Some(p) = resp.interact_pointer_pos()
+                && travel > 0.0
+            {
+                let frac = ((p.x - track.min.x - thumb_w * 0.5) / travel).clamp(0.0, 1.0);
+                app.canvas.scroll_request = Some(vec2(frac * max_scroll.x, offset.y));
+            }
+
+            if alpha > 0.01 {
+                let h = if interacting { 8.0 } else { 6.0 };
+                let y = track.max.y - h - 1.0;
+                let thumb = Rect::from_min_size(pos2(thumb_x, y), vec2(thumb_w, h));
+                let base_a = if interacting { 0.52 } else { 0.30 };
+                let a = (alpha * base_a * 255.0).round().clamp(0.0, 255.0) as u8;
+                let fill = if t.dark { Color32::from_white_alpha(a) } else { Color32::from_rgba_unmultiplied(15, 23, 42, a) };
+                ui.painter().rect_filled(thumb, egui::CornerRadius::same(4), fill);
+            }
+        }
+    }
 }
 
 /// Whether wheel input counts as being over the canvas. Another widget's drag (a scrollbar, say)
@@ -2431,7 +2839,7 @@ fn mouse(app: &mut WordApp, ui: &Ui, resp: &egui::Response, rects: &[Rect], layo
     // selection keeps growing under a stationary pointer (#688).
     let p = if app.canvas.dragging
         && ui.input(|i| i.pointer.primary_down())
-        && let Some(vp) = app.canvas.viewport
+        && let Some(vp) = app.canvas.canvas_rect
     {
         vp.clamp(p)
     } else {
@@ -2870,28 +3278,97 @@ fn paint_text_drop(app: &WordApp, painter: &egui::Painter, t: &Tokens, layout: &
 }
 
 /// Horizontal and vertical rulers for the caret's page and paragraph.
-fn rulers(app: &mut WordApp, ui: &mut Ui, h: Rect, v: Rect, rects: &[Rect], layout: &DocLayout, scale: f32) {
+/// The rulers shown (View › Ruler and its menu, RULER.2): either may be left out. The tab
+/// selector sits in the corner left of the horizontal ruler.
+fn rulers(app: &mut WordApp, ui: &mut Ui, h: Option<Rect>, v: Option<Rect>, rects: &[Rect], layout: &DocLayout, scale: f32) {
     let t = Tokens::get(ui.ctx());
     let p = ui.painter();
-    let corner = Rect::from_min_max(pos2(v.min.x, h.min.y), pos2(v.max.x, h.max.y));
-    p.rect_filled(corner, 0.0, t.canvas);
-    p.rect_filled(h, 0.0, t.canvas);
-    p.rect_filled(v, 0.0, t.canvas);
-    crate::ruler_tabs::selector(app, ui, corner);
+    if let Some(h) = h {
+        let corner = Rect::from_min_max(pos2(h.min.x - RULER, h.min.y), pos2(h.min.x, h.max.y));
+        p.rect_filled(corner, 0.0, t.canvas);
+        p.rect_filled(h, 0.0, t.canvas);
+        crate::ruler_tabs::selector(app, ui, corner);
+    }
+    if let Some(v) = v {
+        p.rect_filled(v, 0.0, t.canvas);
+    }
     let pi = app.session.page_hint.min(layout.pages.len().saturating_sub(1));
     let (Some(page), Some(pr)) = (layout.pages.get(pi), rects.get(pi)) else { return };
     let scale = page_screen_scale(*pr, page, scale);
     let sect = app.session.doc.sections().get(page.section).map(|(_, s)| (*s).clone()).unwrap_or_default();
-    // Horizontal.
+    // Graduations in the File › Options unit.
+    let (unit, div, step) = ruler_scale(app.session.units());
+    if let Some(h) = h {
+        horizontal_ruler(app, ui, h, layout, pi, page, *pr, scale, &sect, (unit, div, step));
+    }
+    let Some(v) = v else { return };
+    // Vertical.
+    let vp = ui.painter_at(v);
+    let y0 = pr.min.y;
+    let vbar = Rect::from_min_max(pos2(v.min.x + 4.0, y0), pos2(v.max.x - 3.0, y0 + page.h.min(20_000.0) * scale));
+    vp.rect_filled(vbar, 0.0, t.ruler_margin);
+    let (te, be) = (y0 + page.body.y * scale, y0 + page.body.bottom() * scale);
+    vp.rect_filled(Rect::from_min_max(pos2(vbar.min.x, te), pos2(vbar.max.x, be)), 0.0, t.ruler);
+    page_setup_on_double_click(app, ui, vbar.intersect(v), "ruler_v_page_setup");
+    for (edge, ey) in [(MarginEdge::Top, te), (MarginEdge::Bottom, be)] {
+        let zone = Rect::from_min_max(pos2(vbar.min.x, ey - 4.0), pos2(vbar.max.x, ey + 4.0));
+        margin_handle(app, ui, edge, zone, |p| (p.y - y0) / scale, &sect);
+    }
+    let origin = page.body.y;
+    let mut k = -((origin / unit).ceil() as i32) * div;
+    loop {
+        let ypt = origin + k as f32 * unit / div as f32;
+        if ypt > page.h.min(20_000.0) {
+            break;
+        }
+        if ypt >= 0.0 && k % div == 0 && k != 0 {
+            vp.text(
+                pos2(vbar.center().x, y0 + ypt * scale),
+                egui::Align2::CENTER_CENTER,
+                (k / div * step).abs().to_string(),
+                regular(9.5),
+                t.ruler_tick,
+            );
+        } else if ypt >= 0.0 && k % (div / 2) == 0 {
+            let sy = y0 + ypt * scale;
+            vp.line_segment([pos2(vbar.center().x - 2.5, sy), pos2(vbar.center().x + 2.5, sy)], Stroke::new(1.0, t.ruler_tick));
+        }
+        k += 1;
+        if k > 2000 {
+            break;
+        }
+    }
+    // In a table, its rows' bottom borders.
+    crate::table_ruler::rows(app, ui, layout, pi, vbar, y0, scale);
+}
+
+/// The horizontal ruler over page `pi`: scale, margins, indents, tab stops and table columns.
+#[allow(clippy::too_many_arguments)]
+fn horizontal_ruler(
+    app: &mut WordApp,
+    ui: &mut Ui,
+    h: Rect,
+    layout: &DocLayout,
+    pi: usize,
+    page: &wordcraft_layout::Page,
+    pr: Rect,
+    scale: f32,
+    sect: &wordcraft_doc::section::SectionProps,
+    (unit, div, step): (f32, i32, i32),
+) {
+    let t = Tokens::get(ui.ctx());
     let hp = ui.painter_at(h);
     let x0 = pr.min.x;
     let bar = Rect::from_min_max(pos2(x0, h.min.y + 4.0), pos2(x0 + page.w * scale, h.max.y - 3.0));
     hp.rect_filled(bar, 0.0, t.ruler_margin);
     let text = Rect::from_min_max(pos2(x0 + page.body.x * scale, bar.min.y), pos2(x0 + page.body.right() * scale, bar.max.y));
     hp.rect_filled(text, 0.0, t.ruler);
+    // A double-click on the ruler opens Page Setup, as in Word (owner, 2026-11-28): on the
+    // horizontal ruler's margins (the white text area keeps its tab stops), anywhere on the
+    // vertical ruler. Registered first, so the margin handles, tab stops and indent markers keep
+    // the pointer where they sit.
+    page_setup_on_double_click(app, ui, bar.intersect(h), "ruler_h_page_setup");
     let rp = app.session.doc.para_at(&app.session.sel.focus).map(|para| app.session.doc.styles.resolve_para(&para.props));
-    // Graduations in the File › Options unit.
-    let (unit, div, step) = ruler_scale(app.session.units());
     // The caret paragraph's reading direction anchors the whole scale (#692): for a right-to-left
     // paragraph it runs from the page's right edge and the numbers increase right-to-left, so the
     // ruler matches the indent and tab markers, which sit at the paragraph's start edge.
@@ -2918,7 +3395,7 @@ fn rulers(app: &mut WordApp, ui: &mut Ui, h: Rect, v: Rect, rects: &[Rect], layo
         (MarginEdge::Left, Rect::from_min_max(pos2(le - 10.0, bar.min.y), pos2(le + 3.0, bar.max.y))),
         (MarginEdge::Right, Rect::from_min_max(pos2(re - 3.0, bar.min.y), pos2(re + 10.0, bar.max.y))),
     ] {
-        margin_handle(app, ui, edge, zone, |p| (p.x - x0) / scale, &sect);
+        margin_handle(app, ui, edge, zone, |p| (p.x - x0) / scale, sect);
     }
     // Indent markers for the caret's paragraph (relative to its column, or in a table to the
     // cell's text).
@@ -2956,6 +3433,11 @@ fn rulers(app: &mut WordApp, ui: &mut Ui, h: Rect, v: Rect, rects: &[Rect], layo
             t.ruler,
             Stroke::new(1.0, c),
         ));
+        // Indent markers snap to the ruler's own ticks, so a drag lands on round numbers in the
+        // ruler's unit: 0.25 cm on a centimetre ruler, 1/16 inch on an inch ruler (feedback:
+        // 1/16-inch steps gave 0.16, 0.32, 0.48 cm… on a centimetre ruler).
+        let snap = if div >= 8 { unit / div as f32 / 2.0 } else { unit / div.max(1) as f32 };
+        let snap_to = move |pt: f32| (pt / snap).round() * snap;
         // Tab stops: drawn and registered before the indent markers' drags, which win where they overlap.
         let step = unit / div as f32 / 2.0;
         let ruler = crate::ruler_tabs::Ruler { bar, text, width: w, step, rtl, x_of: &px, dist_at: &dist_at };
@@ -2972,7 +3454,7 @@ fn rulers(app: &mut WordApp, ui: &mut Ui, h: Rect, v: Rect, rects: &[Rect], layo
             && let Some(pp) = r.interact_pointer_pos()
         {
             let pt = dist_at(pp.x).clamp(-col_x, (w - 18.0).max(-col_x));
-            let snapped = (pt / 4.5).round() * 4.5;
+            let snapped = snap_to(pt);
             if !r.drag_started() {
                 app.session.join_next_undo();
             }
@@ -2983,11 +3465,12 @@ fn rulers(app: &mut WordApp, ui: &mut Ui, h: Rect, v: Rect, rects: &[Rect], layo
         if r.dragged()
             && let Some(pp) = r.interact_pointer_pos()
         {
-            let pt = dist_at(pp.x) - rp.indent_left;
+            // Snapped where it lands on the ruler, so the first line starts on a tick.
+            let pt = snap_to(dist_at(pp.x)) - rp.indent_left;
             if !r.drag_started() {
                 app.session.join_next_undo();
             }
-            let _ = app.run("para.indents", json!({"firstLine": (pt / 4.5).round() * 4.5}));
+            let _ = app.run("para.indents", json!({"firstLine": pt}));
         }
         let rr = Rect::from_center_size(pos2(right, bar.max.y - 3.0), vec2(12.0, 12.0));
         let r = ui.interact(rr, ui.id().with("ruler_right"), Sense::click_and_drag());
@@ -2998,46 +3481,19 @@ fn rulers(app: &mut WordApp, ui: &mut Ui, h: Rect, v: Rect, rects: &[Rect], layo
             if !r.drag_started() {
                 app.session.join_next_undo();
             }
-            let _ = app.run("para.indents", json!({"right": (pt / 4.5).round() * 4.5}));
+            let _ = app.run("para.indents", json!({"right": snap_to(pt)}));
         }
     }
-    // Vertical.
-    let vp = ui.painter_at(v);
-    let y0 = pr.min.y;
-    let vbar = Rect::from_min_max(pos2(v.min.x + 4.0, y0), pos2(v.max.x - 3.0, y0 + page.h.min(20_000.0) * scale));
-    vp.rect_filled(vbar, 0.0, t.ruler_margin);
-    let (te, be) = (y0 + page.body.y * scale, y0 + page.body.bottom() * scale);
-    vp.rect_filled(Rect::from_min_max(pos2(vbar.min.x, te), pos2(vbar.max.x, be)), 0.0, t.ruler);
-    for (edge, ey) in [(MarginEdge::Top, te), (MarginEdge::Bottom, be)] {
-        let zone = Rect::from_min_max(pos2(vbar.min.x, ey - 4.0), pos2(vbar.max.x, ey + 4.0));
-        margin_handle(app, ui, edge, zone, |p| (p.y - y0) / scale, &sect);
+}
+
+/// Open Page Setup when `area` of a ruler is double-clicked.
+fn page_setup_on_double_click(app: &mut WordApp, ui: &Ui, area: Rect, id: &str) {
+    if !area.is_positive() {
+        return;
     }
-    let origin = page.body.y;
-    let mut k = -((origin / unit).ceil() as i32) * div;
-    loop {
-        let ypt = origin + k as f32 * unit / div as f32;
-        if ypt > page.h.min(20_000.0) {
-            break;
-        }
-        if ypt >= 0.0 && k % div == 0 && k != 0 {
-            vp.text(
-                pos2(vbar.center().x, y0 + ypt * scale),
-                egui::Align2::CENTER_CENTER,
-                (k / div * step).abs().to_string(),
-                regular(9.5),
-                t.ruler_tick,
-            );
-        } else if ypt >= 0.0 && k % (div / 2) == 0 {
-            let sy = y0 + ypt * scale;
-            vp.line_segment([pos2(vbar.center().x - 2.5, sy), pos2(vbar.center().x + 2.5, sy)], Stroke::new(1.0, t.ruler_tick));
-        }
-        k += 1;
-        if k > 2000 {
-            break;
-        }
+    if ui.interact(area, ui.id().with(id), Sense::click()).double_clicked() {
+        let _ = app.run("ui.dialog", json!({"name": "pageSetup"}));
     }
-    // In a table, its rows' bottom borders.
-    crate::table_ruler::rows(app, ui, layout, pi, vbar, y0, scale);
 }
 
 /// One mark drawn along a horizontal ruler.
@@ -3258,6 +3714,7 @@ pub fn pos_from_screen(app: &mut WordApp, p: Pos2) -> Option<Pos> {
 
 /// Right-click inside an equation: its structures' actions, display and conversion.
 fn equation_menu(app: &mut WordApp, ui: &mut Ui) {
+    use crate::ribbon::menu_icon_button;
     ui.set_min_width(260.0);
     let acts = app.session.run("equation.structureActions", &json!({})).ok().and_then(|v| v.get("actions").cloned()).unwrap_or_default();
     let mut last_level = None;
@@ -3271,7 +3728,7 @@ fn equation_menu(app: &mut WordApp, ui: &mut Ui) {
             ui.separator();
         }
         last_level = Some(level);
-        if ui.button(tl!(label)).clicked() {
+        if menu_icon_button(ui, equation_icon(action), tl!(label), "", true, false).clicked() {
             let _ = app.run("equation.structure", json!({"action": action, "level": level}));
             app.canvas.want_focus = true;
             ui.close();
@@ -3281,19 +3738,46 @@ fn equation_menu(app: &mut WordApp, ui: &mut Ui) {
         ui.separator();
     }
     let display = app.session.run("equation.get", &json!({})).ok().and_then(|v| v.get("display").and_then(|d| d.as_bool())).unwrap_or(false);
-    let items: [(&str, &str, serde_json::Value); 5] = [
-        (if display { "Change to Inline" } else { "Change to Display" }, "equation.display", json!({"value": !display})),
-        ("Professional", "equation.convert", json!({"to": "professional"})),
-        ("Linear", "equation.convert", json!({"to": "linear"})),
-        ("Equation Number", "equation.number", json!({})),
-        ("Close Equation", "equation.exit", json!({})),
+    let (icon, label) = if display { ("alignLeft", "Change to Inline") } else { ("alignCenter", "Change to Display") };
+    let items: [(&str, &str, &str, serde_json::Value); 5] = [
+        (icon, label, "equation.display", json!({"value": !display})),
+        ("equation", "Professional", "equation.convert", json!({"to": "professional"})),
+        ("ccPlainText", "Linear", "equation.convert", json!({"to": "linear"})),
+        ("numbering", "Equation Number", "equation.number", json!({})),
+        ("close", "Close Equation", "equation.exit", json!({})),
     ];
-    for (label, id, params) in items {
-        if ui.button(tl!(label)).clicked() {
+    for (icon, label, id, params) in items {
+        if menu_icon_button(ui, icon, tl!(label), "", true, false).clicked() {
             let _ = app.run(id, params);
             app.canvas.want_focus = true;
             ui.close();
         }
+    }
+}
+
+/// The icon of a structure's action (`math_edit::structure_actions`). The kinds of fraction and the
+/// places of the limits have none in the shared set: theirs is empty, and the name stays in line.
+fn equation_icon(action: &str) -> &'static str {
+    match action {
+        "matrix.rowAbove" | "eqarr.rowAbove" => "insertAbove",
+        "matrix.rowBelow" | "eqarr.rowBelow" => "insertBelow",
+        "matrix.colBefore" => "insertLeft",
+        "matrix.colAfter" => "insertRight",
+        "matrix.deleteRow" | "eqarr.deleteRow" => "del_row",
+        "matrix.deleteCol" => "del_column",
+        "script.addSup" | "script.removeSup" => "superscript",
+        "script.addSub" | "script.removeSub" => "subscript",
+        "delim.addSeparator" => "plus",
+        "delim.deleteArgument" => "minus",
+        "frac.bar" | "frac.skewed" | "frac.linear" => "equation",
+        "frac.noBar" => "minus",
+        "nary.limitsSide" => "subscript",
+        "nary.limitsUnder" => "alignCenter",
+        "rad.toggleDegree" | "nary.toggleLower" | "nary.toggleUpper" => "eye",
+        "nary.toggleGrow" | "delim.toggleGrow" => "expand",
+        "group.flip" | "bar.flip" => "flip-v",
+        "remove" => "delete",
+        _ => "",
     }
 }
 
@@ -3361,6 +3845,19 @@ fn context_submenu(ui: &mut Ui, icon: &str, label: &str, contents: impl FnOnce(&
     paint_context_icon(ui, rect, icon, response.enabled());
 }
 
+/// The story a right-click at (x, y) puts the caret in: a body text box's text inside the box
+/// (a stamp's, STAMP.4), the body outside it when the caret was in a text box, else the story
+/// the caret is in (a header or footer keeps its own).
+fn right_click_story(app: &WordApp, layout: &DocLayout, page: usize, x: f32, y: f32) -> StoryRef {
+    let cur = app.session.sel.focus.story;
+    let is_box = |s: StoryRef| part_kind(app, s) == Some(PartKind::TextBox);
+    match layout.story_at(page, x, y) {
+        Some(s) if is_box(s) && (cur == StoryRef::Body || is_box(cur)) => s,
+        Some(StoryRef::Body) if is_box(cur) => StoryRef::Body,
+        _ => cur,
+    }
+}
+
 fn context_menu_icon(id: &str, params: &serde_json::Value) -> &'static str {
     match id {
         "edit.cut" => "cut",
@@ -3379,9 +3876,13 @@ fn context_menu_icon(id: &str, params: &serde_json::Value) -> &'static str {
             Some("font") => "fonts",
             Some("paragraph") => "pilcrow",
             Some("link") => "link",
+            Some("qrCode") => "qrCode",
+            Some("modifyList") => "multilevel",
             _ => "properties",
         },
+        "para.continueNumbering" => "continue",
         "para.restartNumbering" => "numbering",
+        "shape.addText" => "addText",
         "list.define" => "multilevel",
         "para.indent" => "indent",
         "para.outdent" => "outdent",
@@ -3394,6 +3895,7 @@ fn context_menu_icon(id: &str, params: &serde_json::Value) -> &'static str {
         "view.altTextPane" => "altText",
         "ui.changePicture" => "picture",
         "ui.savePicture" => "save",
+        "ui.qrCode" => "qrCode",
         "ui.tab" | "ui.crop" => "crop",
         "table.insertColumnLeft" => "insertLeft",
         "table.insertColumnRight" => "insertRight",
@@ -3409,6 +3911,7 @@ fn context_menu_icon(id: &str, params: &serde_json::Value) -> &'static str {
         "references.caption" => "caption",
         "hf.hidePageNumber" => "pageNumber",
         "format.arabicDigits" => "arabicDigits",
+        "ui.saveAsStamp" => "stamp",
         _ => "properties",
     }
 }
@@ -3515,6 +4018,10 @@ fn context_menu(app: &mut WordApp, ui: &mut Ui) {
     }
     item(ui, app, "Paragraph…", "ui.dialog", json!({"name": "paragraph"}));
     item(ui, app, "Link…", "ui.dialog", json!({"name": "link"}));
+    // On a hyperlink: its QR code (QR.1).
+    if crate::qr::link_at_caret(app).is_some() {
+        item(ui, app, "Make QR Code", "ui.qrCode", json!({}));
+    }
     item(ui, app, "New Comment", "review.newComment", json!({}));
     if !wordcraft_engine::cmd::fields::selected(&app.session).is_empty() {
         ui.separator();
@@ -3548,11 +4055,27 @@ fn context_menu(app: &mut WordApp, ui: &mut Ui) {
     if picture {
         item(ui, app, "Change Picture…", "ui.changePicture", json!({}));
         item(ui, app, "Save as Picture…", "ui.savePicture", json!({}));
+        context_submenu(ui, "compress-pictures", tl!("Compress Pictures…"), |ui| crate::object_pane::compress_menu(app, ui));
         item(ui, app, "Reset Picture", "picture.reset", json!({}));
         item(ui, app, "Size and Crop…", "ui.tab", json!({"tab": "Picture Format"}));
         item(ui, app, "Crop", "ui.crop", json!({}));
     }
+    // Save as Stamp (STAMP.4): the Stamp pane opens on the name box of My Stamps.
+    if picture || object || wordcraft_engine::cmd::stamps::caret_in_text_box(&app.session) {
+        if !(picture || object) {
+            ui.separator();
+        }
+        item(ui, app, "Save as Stamp…", "ui.saveAsStamp", json!({}));
+    }
     if object {
+        // Add Text / Edit Text: the caret into the shape's text (a line or connector has none).
+        if let Some((_, wordcraft_doc::para::InlineObject::Shape { kind, story, .. })) =
+            wordcraft_engine::cmd::objects::object_selection(&app.session)
+            && !kind.is_open()
+        {
+            let label = if story.is_some() { "Edit Text" } else { "Add Text" };
+            item(ui, app, label, "shape.addText", json!({}));
+        }
         context_submenu(ui, "textBox", tl!("Wrap Text"), |ui| crate::ribbon::wrap_text_items(ui, app));
         // Lock / Unlock (owner, 2026-11-23).
         let locked = wordcraft_engine::cmd::objects::selection_locked(&app.session);
@@ -3762,6 +4285,62 @@ mod tests {
             let name = context_menu_icon("shape.lock", &serde_json::json!({"locked": locked}));
             assert!(krub_icons::tabler::tabler_name(name).is_some(), "{name} has no drawing");
         }
+    }
+
+    /// A full-width table with every border on the margin (Chanon, 2026-12-06): the text boundary
+    /// leaves out the parts the table's top and right borders run along, so they stay black; the
+    /// rest of the boundary is still drawn.
+    #[test]
+    fn text_boundary_skips_a_border_on_the_margin() {
+        use wordcraft_geom::{Point, Rect as R};
+        let rule = |x0, y0, x1, y1| Placed::Rule { x0, y0, x1, y1, border: wordcraft_doc::props::Border::single(0.5) };
+        let page = Page {
+            body: R::new(10.0, 10.0, 100.0, 200.0),
+            items: vec![
+                // Top border along the top edge, right border a hair inside the right edge.
+                rule(10.0, 10.0, 110.0, 10.0),
+                rule(109.8, 10.0, 109.8, 50.0),
+                // A border well inside the text area hides nothing.
+                rule(10.0, 30.0, 110.0, 30.0),
+            ],
+            ..Default::default()
+        };
+        let segs = text_boundary_segments(&page);
+        assert!(!segs.iter().any(|(a, b)| a.y == 10.0 && b.y == 10.0), "top edge hidden: {segs:?}");
+        assert!(segs.contains(&(Point::new(110.0, 50.0), Point::new(110.0, 210.0))), "right edge below the table: {segs:?}");
+        assert!(segs.contains(&(Point::new(10.0, 210.0), Point::new(110.0, 210.0))), "bottom edge: {segs:?}");
+        assert!(segs.contains(&(Point::new(10.0, 10.0), Point::new(10.0, 210.0))), "left edge: {segs:?}");
+        assert_eq!(segs.len(), 3);
+    }
+
+    /// The same with a real table: Insert › Table fits the window, so its right border lies on
+    /// the right margin, where the boundary must leave it alone.
+    #[test]
+    fn text_boundary_leaves_a_full_width_table_alone() {
+        let mut s = wordcraft_engine::Session::new(wordcraft_doc::Document::default());
+        s.run("insert.table", &serde_json::json!({"rows": 2, "cols": 5})).unwrap();
+        let page = s.layout().pages[0].clone();
+        let right = page.body.right();
+        let segs = text_boundary_segments(&page);
+        let rules: Vec<_> = page.items.iter().filter(|it| matches!(it, Placed::Rule { .. })).collect();
+        // The table's right border is on the margin (else there was nothing to hide).
+        assert!(
+            rules.iter().any(|it| matches!(it, Placed::Rule { x0, x1, .. } if (x0 - right).abs() < 1.5 && (x1 - right).abs() < 1.5)),
+            "{rules:?} body {:?}",
+            page.body
+        );
+        let top_of_table = rules
+            .iter()
+            .filter_map(|it| match it {
+                Placed::Rule { y0, y1, .. } => Some(y0.min(*y1)),
+                _ => None,
+            })
+            .fold(f32::MAX, f32::min);
+        assert!(
+            !segs.iter().any(|(a, b)| (a.x - right).abs() < 0.01 && (b.x - right).abs() < 0.01 && a.y <= top_of_table + 1.0),
+            "right edge drawn along the table: {segs:?} {rules:?} body {:?}",
+            page.body
+        );
     }
 
     /// Upstream #6048 (#5967): gridlines show only where a cell has no printed border, as in Word; drawn over the
@@ -4377,6 +4956,74 @@ mod tests {
         }
     }
 
+    #[test]
+    fn new_comment_opens_and_focuses_balloon_ready_to_type() {
+        let mut a = WordApp::new(wordcraft_engine::Session::new(wordcraft_doc::Document::new()), Default::default());
+        a.run("text.insert", json!({"text": "Some selected text"})).unwrap();
+        a.run("select.text", json!({"text": "selected"})).unwrap();
+        let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(1700.0, 900.0)).build_ui_state(
+            |ui, app: &mut WordApp| {
+                let ctx = ui.ctx().clone();
+                app.logic(&ctx);
+                app.ui(ui);
+            },
+            a,
+        );
+        for _ in 0..4 {
+            h.step();
+        }
+        // Even with the right side panel collapsed, New Comment opens and focuses the balloon.
+        crate::panes::set_right_collapsed(&h.ctx, true);
+        h.step();
+        let id = h.state_mut().run("review.newComment", json!({})).unwrap()["id"].as_u64().unwrap() as u32;
+        for _ in 0..4 {
+            h.step();
+        }
+        assert!(!h.state().session.view.comments_pane, "balloon mode keeps comments_pane off");
+        assert_eq!(h.state().canvas.balloon, Some(id), "new comment balloon is selected immediately");
+        assert!(h.state().canvas.balloon_rects.iter().any(|(i, _)| *i == id), "balloon is shown beside the page");
+        h.event(egui::Event::Text("Hello comment".into()));
+        h.step();
+        let ctx = h.ctx.clone();
+        deselect_balloon(h.state_mut(), &ctx);
+        let list = h.state_mut().session.run("review.comments", &json!({})).unwrap();
+        assert_eq!(list[0]["text"], "Hello comment", "typing went straight into the new comment balloon");
+    }
+
+    #[test]
+    fn new_comment_without_balloons_uncollapses_and_focuses_comments_pane() {
+        let mut a = WordApp::new(wordcraft_engine::Session::new(wordcraft_doc::Document::new()), Default::default());
+        a.run("text.insert", json!({"text": "Some selected text"})).unwrap();
+        a.run("select.text", json!({"text": "selected"})).unwrap();
+        a.run("view.commentsPane", json!({"value": true})).unwrap();
+        let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_ui_state(
+            |ui, app: &mut WordApp| {
+                let ctx = ui.ctx().clone();
+                app.logic(&ctx);
+                app.ui(ui);
+            },
+            a,
+        );
+        for _ in 0..4 {
+            h.step();
+        }
+        crate::panes::set_right_collapsed(&h.ctx, true);
+        h.step();
+        assert!(crate::panes::right_collapsed(&h.ctx));
+        let id = h.state_mut().run("review.newComment", json!({})).unwrap()["id"].as_u64().unwrap() as u32;
+        for _ in 0..4 {
+            h.step();
+        }
+        assert!(!crate::panes::right_collapsed(&h.ctx), "right panel uncollapses for the new comment");
+        assert_eq!(crate::panes::right_active(&h.ctx), Some("comments"), "right panel shows Comments");
+        h.event(egui::Event::Text("Pane comment".into()));
+        h.step();
+        let ctx = h.ctx.clone();
+        crate::panes::commit_comment(h.state_mut(), &ctx, id);
+        let list = h.state_mut().session.run("review.comments", &json!({})).unwrap();
+        assert_eq!(list[0]["text"], "Pane comment", "typing went straight into the Comments pane editor");
+    }
+
     /// A typed character is laid out and painted in the frame that delivers the key, not the next
     /// one: keys are handled before the canvas takes the layout it paints.
     #[test]
@@ -4682,6 +5329,158 @@ mod tests {
         assert_eq!(text.matches("Fresh heading").count(), 2, "the new heading is listed in the table: {text}");
     }
 
+    /// The table of contents' gold frame and tab (owner, 2026-12-01): shown while the caret is in
+    /// the table, gone when it leaves; the tab's Update button and its menu's Update Page Numbers
+    /// Only both work, and a press on the tab doesn't move the caret.
+    #[test]
+    fn toc_frame_shows_while_the_caret_is_in_the_table() {
+        use egui_kittest::kittest::Queryable;
+        use wordcraft_doc::{Block, Paragraph, Path, props::CharProps};
+        let mut a = WordApp::new(wordcraft_engine::Session::new(wordcraft_engine::sample::report()), Default::default());
+        a.run("caret.docStart", json!({})).unwrap();
+        a.run("references.toc", json!({})).unwrap();
+        let end = a.session.doc.body.len();
+        let heading = Paragraph::with_text("Fresh heading", CharProps::default()).styled("Heading1");
+        a.session.doc.insert_block(StoryRef::Body, &Path::top(end), Block::Para(heading)).unwrap();
+        a.session.relayout();
+        let entry =
+            a.session.doc.body.iter().position(|b| b.as_para().is_some_and(|p| p.props.style.as_deref() == Some("TOC1"))).expect("a TOC entry");
+        a.run("caret.docEnd", json!({})).unwrap();
+        let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(1440.0, 900.0)).build_ui_state(
+            |ui, app: &mut WordApp| {
+                let ctx = ui.ctx().clone();
+                app.logic(&ctx);
+                app.ui(ui);
+            },
+            a,
+        );
+        for _ in 0..4 {
+            h.step();
+        }
+        assert!(h.state().canvas.toc_tab.is_none(), "no frame with the caret outside the table");
+        h.state_mut().run("caret.set", json!({"pos": Pos::body(entry, 2)})).unwrap();
+        for _ in 0..4 {
+            h.step();
+        }
+        assert!(h.state().canvas.toc_tab.is_some(), "the tab shows with the caret in the table");
+        let caret = h.state().session.sel.focus.clone();
+        h.get_by_label("Table of Contents options").click();
+        for _ in 0..3 {
+            h.step();
+        }
+        assert_eq!(h.state().session.sel.focus, caret, "a press on the tab leaves the caret");
+        h.get_by_label_contains("Update Page Numbers Only").click();
+        for _ in 0..3 {
+            h.step();
+        }
+        let text = h.state().session.doc.plain_text(StoryRef::Body);
+        assert_eq!(text.matches("Fresh heading").count(), 1, "page numbers only lists no new heading: {text}");
+        h.get_by_label("Update Contents").click();
+        for _ in 0..3 {
+            h.step();
+        }
+        let text = h.state().session.doc.plain_text(StoryRef::Body);
+        assert_eq!(text.matches("Fresh heading").count(), 2, "the Update button rebuilds the table: {text}");
+    }
+
+    /// A table of contents made in Word (a range field: the RMUTK report template, a thesis from
+    /// Word) gets the gold frame and tab too (owner, 2026-12-15: it showed only on tables inserted
+    /// in KhianKrub).
+    #[test]
+    fn a_word_table_of_contents_gets_the_frame() {
+        let doc = wordcraft_engine::sample::docx_template("rmutk-project").expect("the template");
+        let mut a = WordApp::new(wordcraft_engine::Session::new(doc), Default::default());
+        let (start, end) = wordcraft_engine::cmd::references::toc_blocks(&a.session).expect("its TOC");
+        a.run("caret.set", json!({"pos": Pos::body((start + end) / 2, 1)})).unwrap();
+        let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(1440.0, 900.0)).build_ui_state(
+            |ui, app: &mut WordApp| {
+                let ctx = ui.ctx().clone();
+                app.logic(&ctx);
+                app.ui(ui);
+            },
+            a,
+        );
+        for _ in 0..6 {
+            h.step();
+        }
+        assert_eq!(crate::toc_frame::shown_range(h.state()).map(|(_, _, k)| k), Some(crate::toc_frame::Kind::Contents));
+        assert!(h.state().canvas.toc_tab.is_some(), "the tab shows on a table of contents from Word");
+    }
+
+    /// The same gold frame and tab on a table of tables, with its own words and commands.
+    #[test]
+    fn a_table_of_tables_gets_the_frame_too() {
+        use egui_kittest::kittest::Queryable;
+        let mut a = WordApp::new(wordcraft_engine::Session::new(wordcraft_doc::Document::from_text("ตาราง\nท้าย")), Default::default());
+        a.run("select.text", json!({"text": "ตาราง"})).unwrap();
+        a.run("references.caption", json!({"label": "ตารางที่", "text": "ราคา"})).unwrap();
+        a.run("caret.docStart", json!({})).unwrap();
+        a.run("references.tableOfFigures", json!({"kind": "table"})).unwrap();
+        let entry =
+            a.session.doc.body.iter().position(|b| b.as_para().is_some_and(|p| p.props.style.as_deref() == Some("ListEntry"))).expect("a list entry");
+        a.run("caret.set", json!({"pos": Pos::body(entry, 0)})).unwrap();
+        let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(1440.0, 900.0)).build_ui_state(
+            |ui, app: &mut WordApp| {
+                let ctx = ui.ctx().clone();
+                app.logic(&ctx);
+                app.ui(ui);
+            },
+            a,
+        );
+        for _ in 0..4 {
+            h.step();
+        }
+        assert!(h.state().canvas.toc_tab.is_some(), "the tab shows on a table of tables");
+        h.get_by_label("Table of Tables options").click();
+        for _ in 0..3 {
+            h.step();
+        }
+        h.get_by_label_contains("Remove Table of Tables").click();
+        for _ in 0..3 {
+            h.step();
+        }
+        let text = h.state().session.doc.plain_text(StoryRef::Body);
+        assert!(!text.contains('\t'), "the list is gone: {text:?}");
+        // The caret lands in the table's caption, which has its own frame now.
+        assert!(crate::toc_frame::shown_range(h.state()).is_none_or(|(_, _, k)| k != crate::toc_frame::Kind::Tables));
+    }
+
+    /// A caption gets the gold frame with its tab hanging below it (owner chose draft A,
+    /// 2026-12-01); Remove Caption in its menu takes it out.
+    #[test]
+    fn a_caption_gets_the_frame_with_the_tab_below() {
+        use egui_kittest::kittest::Queryable;
+        let mut a = WordApp::new(wordcraft_engine::Session::new(wordcraft_doc::Document::from_text("เตาเผา\nท้าย")), Default::default());
+        a.run("caret.set", json!({"pos": Pos::body(0, 0)})).unwrap();
+        a.run("references.caption", json!({"label": "ภาพที่", "text": "เตาเผา"})).unwrap();
+        a.run("caret.set", json!({"pos": Pos::body(1, 0)})).unwrap();
+        let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(1440.0, 900.0)).build_ui_state(
+            |ui, app: &mut WordApp| {
+                let ctx = ui.ctx().clone();
+                app.logic(&ctx);
+                app.ui(ui);
+            },
+            a,
+        );
+        for _ in 0..4 {
+            h.step();
+        }
+        let tab = h.state().canvas.toc_tab.expect("the tab shows on a caption");
+        let c = h.state_mut().session.layout().caret(&Pos::body(1, 0)).unwrap();
+        let caret = page_to_screen(h.state_mut(), c.page, c.x, c.top + c.height).unwrap();
+        assert!(tab.min.y >= caret.y, "the tab hangs below the caption: {tab:?} {caret:?}");
+        h.get_by_label("Figure Caption options").click();
+        for _ in 0..3 {
+            h.step();
+        }
+        h.get_by_label_contains("Remove Caption").click();
+        for _ in 0..3 {
+            h.step();
+        }
+        let text = h.state().session.doc.plain_text(StoryRef::Body);
+        assert!(!text.contains("ภาพที่"), "{text:?}");
+    }
+
     /// After Thai Digits, right-clicking selected Thai digits offers Change to Arabic Digits, which
     /// puts only the selection back to 0–9; without Thai digits in the selection it isn't offered.
     /// The right-click menu's Paste Options (owner, 2026-11-24): a heading, a button for each way
@@ -4725,9 +5524,30 @@ mod tests {
         assert_ne!(st["bold"], json!(true), "pasted as plain text: {st}");
     }
 
+    /// Every command of the page's right-click menu has its own icon (owner, 2026-12-25); the
+    /// general one is Table Properties' only. The items are read from this file.
+    #[test]
+    fn every_item_of_the_page_menu_has_an_icon() {
+        let src = include_str!("canvas.rs");
+        let from = src.find("\nfn context_menu(").unwrap();
+        let menu = &src[from..from + src[from..].find("\n}\n").unwrap()];
+        let mut count = 0;
+        for line in menu.lines().map(str::trim).filter(|l| l.starts_with("item(ui, app,")) {
+            let (head, params) = line.split_once("json!(").unwrap();
+            let id = head.trim_end().trim_end_matches(',').rsplit('"').nth(1).unwrap();
+            let params: serde_json::Value = serde_json::from_str(params.trim_end_matches(");").trim_end_matches(')')).unwrap_or_default();
+            count += 1;
+            assert!(id == "table.properties" || super::context_menu_icon(id, &params) != "properties", "{line}");
+        }
+        assert!(count > 40, "only {count} items read");
+    }
+
     #[test]
     fn context_menu_puts_selected_thai_digits_back_to_arabic() {
         use egui_kittest::kittest::Queryable;
+        if !crate::thai_digit_font_available("context_menu_puts_selected_thai_digits_back_to_arabic") {
+            return;
+        }
         let mut a = WordApp::new(wordcraft_engine::Session::new(wordcraft_doc::Document::from_text("Order 123 and 45 of 6")), Default::default());
         a.run("select.all", json!({})).unwrap();
         a.run("format.font", json!({"name": "Sarabun"})).unwrap();
@@ -4900,6 +5720,49 @@ mod tests {
         drag_floating_picture("behindText", true, false);
     }
 
+    /// A user report (0.23.0, Windows): a Behind Text picture clicked where no text lies over it
+    /// wasn't selected (no frame, no picture pane); only a drag picked it. A click selects it.
+    #[test]
+    fn behind_picture_is_selected_by_a_click_where_no_text_covers_it() {
+        use egui::{Event, PointerButton};
+        let mut a = WordApp::new(wordcraft_engine::Session::new(wordcraft_doc::Document::new()), Default::default());
+        a.run("text.insert", json!({"text": "Test"})).unwrap();
+        let mut png = Vec::new();
+        let img = image::RgbaImage::from_pixel(40, 40, image::Rgba([200, 30, 30, 255]));
+        image::DynamicImage::ImageRgba8(img).write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png).unwrap();
+        a.run("insert.picture", json!({"data": wordcraft_engine::cmd::insert::base64_encode(&png), "width": 160})).unwrap();
+        let pos = wordcraft_engine::cmd::objects::selected(&a.session).unwrap().0;
+        a.run("arrange.bounds", json!({"x": 200, "y": 160})).unwrap();
+        a.run("arrange.wrap", json!({"wrap": "behindText"})).unwrap();
+        a.session.sel = wordcraft_engine::Selection::caret(Pos::body(0, 0));
+        let rect = a.session.layout().object(&pos, 0).unwrap().rect;
+        let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(1440.0, 900.0)).with_step_dt(1.0 / 60.0).build_ui_state(
+            |ui, app: &mut WordApp| {
+                let ctx = ui.ctx().clone();
+                app.logic(&ctx);
+                app.ui(ui);
+            },
+            a,
+        );
+        for _ in 0..6 {
+            h.step();
+        }
+        assert!(wordcraft_engine::cmd::objects::object_selection(&h.state().session).is_none());
+        let page = h.state().canvas.page_rects[0];
+        let scale = h.state().canvas.scale;
+        let at = crate::frame::to_screen(page, scale, rect).center();
+        let button = |pressed| Event::PointerButton { pos: at, button: PointerButton::Primary, pressed, modifiers: Default::default() };
+        h.event(Event::PointerMoved(at));
+        h.event(button(true));
+        h.step();
+        h.event(button(false));
+        for _ in 0..3 {
+            h.step();
+        }
+        let picked = wordcraft_engine::cmd::objects::object_selection(&h.state().session).map(|(p, _)| p);
+        assert_eq!(picked, Some(pos), "one click selects the Behind Text picture");
+    }
+
     fn drag_floating_picture(wrap: &str, header: bool, preselect: bool) {
         use egui::{Event, PointerButton};
         {
@@ -4935,7 +5798,7 @@ mod tests {
             let from = pos2(frame.left() + frame.width() * 0.25, frame.top() + 5.0 * scale);
             let button = |at, pressed| Event::PointerButton { pos: at, button: PointerButton::Primary, pressed, modifiers: Default::default() };
             if wrap == "behindText" {
-                // A click without drag threshold still reaches the text above the picture.
+                // A click without drag threshold.
                 h.event(Event::PointerMoved(from));
                 h.event(button(from, true));
                 h.step();
@@ -4943,7 +5806,10 @@ mod tests {
                 for _ in 0..3 {
                     h.step();
                 }
-                assert!(wordcraft_engine::cmd::objects::object_selection(&h.state().session).is_none(), "a click still selects text");
+                // In the body the click reaches the text above the picture. In the header the
+                // body text isn't being edited and no header text covers it: the click selects it.
+                let picked = wordcraft_engine::cmd::objects::object_selection(&h.state().session).is_some();
+                assert_eq!(picked, header, "a click selects text over the picture, else the picture (header {header})");
                 if preselect {
                     let end = Pos { off: pos.off + wordcraft_doc::para::OBJ.len_utf8(), ..pos.clone() };
                     h.state_mut().run("select.range", json!({"anchor": pos, "focus": end})).unwrap();
@@ -5035,6 +5901,56 @@ mod tests {
         let (start, _) = wordcraft_engine::cmd::insert::bookmark_range(&s.doc, "Spot").unwrap();
         assert!(s.sel.is_collapsed(), "a caret, not a selection: {:?}", s.sel);
         assert_eq!(s.sel.focus, start, "at the bookmark's start");
+    }
+
+    /// LINKFIELD.1 (2026-12-03): a link Word saved as a `HYPERLINK` field opens on Ctrl/⌘+click.
+    /// It used to load as an opaque field, so the click found no link and did nothing.
+    #[test]
+    fn ctrl_click_follows_a_hyperlink_field_from_a_word_file() {
+        use std::io::Write;
+        let mut zw = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        let rels = r#"<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>"#;
+        let doc = r#"<?xml version="1.0" encoding="UTF-8"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:r><w:t xml:space="preserve">See </w:t></w:r><w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText xml:space="preserve"> HYPERLINK "https://example.com/" </w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r><w:r><w:t>Example</w:t></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r></w:p></w:body></w:document>"#;
+        for (name, body) in [("_rels/.rels", rels), ("word/document.xml", doc)] {
+            zw.start_file(name, zip::write::SimpleFileOptions::default()).unwrap();
+            zw.write_all(body.as_bytes()).unwrap();
+        }
+        let bytes = zw.finish().unwrap().into_inner();
+        let d = wordcraft_engine::io::open_bytes("links.docx", &bytes).unwrap();
+        let a = WordApp::new(wordcraft_engine::Session::new(d), Default::default());
+        let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(1440.0, 900.0)).build_ui_state(
+            |ui, app: &mut WordApp| {
+                let ctx = ui.ctx().clone();
+                app.logic(&ctx);
+                app.ui(ui);
+            },
+            a,
+        );
+        steps(&mut h, 6);
+        // Between the link's "x" and "a".
+        let c = h.state_mut().session.layout().caret(&Pos { story: StoryRef::Body, path: wordcraft_doc::Path::top(0), off: 6 }).unwrap();
+        let at = screen(&mut h, c.x, c.top + c.height / 2.0);
+        h.event(egui::Event::PointerMoved(at));
+        h.step();
+        // One event per frame, so no frame's output (where the link is opened) is skipped.
+        let mut opened = Vec::new();
+        for e in [
+            egui::Event::ModifiersChanged(egui::Modifiers::COMMAND),
+            egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed: true, modifiers: egui::Modifiers::COMMAND },
+            egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed: false, modifiers: egui::Modifiers::COMMAND },
+            egui::Event::ModifiersChanged(egui::Modifiers::default()),
+        ] {
+            h.event(e);
+            for _ in 0..2 {
+                h.step();
+                for c in &h.output().platform_output.commands {
+                    if let egui::OutputCommand::OpenUrl(u) = c {
+                        opened.push(u.url.clone());
+                    }
+                }
+            }
+        }
+        assert_eq!(opened, ["https://example.com/"], "Ctrl/⌘+click opens the link once");
     }
 
     /// #688: the drag auto-scroll waits in the middle, ramps in from both edges and never leaves
@@ -5269,6 +6185,30 @@ mod tests {
 
     /// Issue #123: zoomed out, pages sit side by side in rows when the width allows; at 100% a
     /// letter page in an ordinary window stays one per row.
+    /// BOOKVIEW.1: the cover alone on the right, then facing spreads 2–3, 4–5; a lone last page on the left.
+    #[test]
+    fn book_pages_put_the_cover_alone_on_the_right() {
+        let p = (612.0, 792.0);
+        let scale = 0.25;
+        let (rects, size, most) = place_book_pages(&[p, p, p, p], 0.0, scale, vec2(1000.0, 600.0));
+        assert_eq!((rects.len(), most), (4, 2));
+        let mid = size.x / 2.0;
+        assert!(rects[0].left() > mid, "cover in the right-hand slot: {rects:?}");
+        assert!((rects[0].left() - rects[2].left()).abs() < 1e-3, "cover above the right-hand pages");
+        assert!(rects[1].right() < mid && rects[2].left() > mid, "pages 2 and 3 face each other");
+        assert_eq!(rects[1].top(), rects[2].top());
+        assert!(rects[1].top() > rects[0].bottom());
+        assert!((rects[3].left() - rects[1].left()).abs() < 1e-3, "lone page 4 is a left-hand page");
+        let (one, _, most) = place_book_pages(&[p], 0.0, scale, vec2(1000.0, 600.0));
+        assert_eq!((one.len(), most), (1, 1));
+        assert!(one[0].left() > 500.0);
+        assert_eq!(place_book_pages(&[], 0.0, scale, vec2(1000.0, 600.0)).0.len(), 0);
+        for scale in [f32::NAN, 0.0, -1.0, 1e9] {
+            let (rects, size, _) = place_book_pages(&[(f32::NAN, f32::INFINITY), (-1.0, 0.0), (1e30, 1e30)], f32::NAN, scale, vec2(f32::NAN, -1.0));
+            assert!(size.is_finite() && rects.iter().all(|r| r.min.is_finite() && r.max.is_finite()), "{scale}");
+        }
+    }
+
     #[test]
     fn pages_flow_into_rows_when_they_fit() {
         let letter = 612.0 * PX_PER_PT;
@@ -5364,6 +6304,19 @@ mod tests {
         assert_eq!(visible_tiles(page, viewport, screen_scale, f32::NAN, TILE_HEIGHT_PX), 0..0);
         assert_eq!(visible_tiles(page, viewport, screen_scale, raster_scale, 0), 0..0);
         assert!(visible_tiles(page, viewport, screen_scale, raster_scale, 512).len() <= 5);
+    }
+
+    #[test]
+    fn a_zoom_gesture_stretches_the_pages_and_ends_sharp() {
+        let mut z = ZoomRun::default();
+        assert_eq!(z.hold(1.0, false, 0.0), 1.0);
+        assert_eq!(z.hold(1.1, true, 1.0), 1.1, "one step is sharp at once");
+        assert_eq!(z.hold(1.2, true, 1.016), 1.1, "steps right after it stretch what is there");
+        assert_eq!(z.hold(1.7, true, 1.032), 1.1);
+        assert_eq!(z.hold(1.8, true, 1.048), 1.8, "too far: drawn again");
+        assert_eq!(z.hold(1.9, true, 1.064), 1.8);
+        assert_eq!(z.hold(1.9, false, 1.1), 1.8);
+        assert_eq!(z.hold(1.9, false, 1.2), 1.9, "sharp once it stops");
     }
 
     #[test]
@@ -5508,6 +6461,10 @@ mod tests {
     fn setting_a_paragraph_rtl_mirrors_the_ruler_numbers() {
         let ctx = egui::Context::default();
         let mut a = WordApp::new(wordcraft_engine::Session::new(wordcraft_doc::Document::new()), Default::default());
+        // The ruler's inch grid (centimetres are the default since UNITS.1).
+        a.session.prefs.units = Some(wordcraft_geom::Unit::Inches);
+        // Rulers start hidden (RULER.1).
+        a.run("view.ruler", json!({"value": true})).unwrap();
         a.run("text.insert", json!({"text": "Hello"})).unwrap();
         let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1440.0, 900.0));
         let mut t = 0.0;
@@ -5557,11 +6514,67 @@ mod tests {
     /// Ruler tab gestures are safe: a click on an indent marker places nothing, only the
     /// primary button places or moves stops, Escape cancels a drag, and a drag whose paragraph
     /// the caret leaves is abandoned instead of applied there.
+    /// A double-click on the horizontal ruler's margin or anywhere on the vertical ruler opens
+    /// Page Setup, as in Word (owner, 2026-11-28); a single click there opens nothing.
+    #[test]
+    fn double_clicking_a_ruler_opens_page_setup() {
+        use egui::{Event, PointerButton};
+        let mut a = WordApp::new(wordcraft_engine::Session::new(wordcraft_doc::Document::new()), Default::default());
+        a.run("text.insert", json!({"text": "Hello"})).unwrap();
+        a.run("view.ruler", json!({"value": true})).unwrap();
+        a.run("view.commentsPane", json!({"value": false})).unwrap();
+        let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(1440.0, 900.0)).with_step_dt(1.0 / 60.0).build_ui_state(
+            |ui, app: &mut WordApp| {
+                let ctx = ui.ctx().clone();
+                app.logic(&ctx);
+                app.ui(ui);
+            },
+            a,
+        );
+        for _ in 0..6 {
+            h.step();
+        }
+        let area = h.state().canvas.canvas_rect.expect("the canvas is laid out");
+        let body = h.state_mut().session.layout().pages[0].body;
+        let click = |h: &mut egui_kittest::Harness<'_, WordApp>, at: Pos2, times: usize| {
+            h.event(Event::PointerMoved(at));
+            for _ in 0..times {
+                h.event(Event::PointerButton { pos: at, button: PointerButton::Primary, pressed: true, modifiers: Default::default() });
+                h.step();
+                h.event(Event::PointerButton { pos: at, button: PointerButton::Primary, pressed: false, modifiers: Default::default() });
+                h.step();
+            }
+            for _ in 0..3 {
+                h.step();
+            }
+        };
+        let left_margin = pos2(page_to_screen(h.state_mut(), 0, body.x / 2.0, 0.0).expect("on screen").x, area.min.y - 7.0);
+        let page_y = page_to_screen(h.state_mut(), 0, 0.0, body.y + 100.0).expect("on screen").y;
+        let vertical = pos2(area.min.x - 7.0, page_y);
+        for (what, at) in [("horizontal ruler margin", left_margin), ("vertical ruler", vertical)] {
+            click(&mut h, at, 1);
+            assert!(h.state().dialog.is_none(), "{what}: a single click opened a dialog");
+            // Long enough that the next two clicks are a double-click of their own.
+            for _ in 0..40 {
+                h.step();
+            }
+            click(&mut h, at, 2);
+            let name = h.state().dialog.as_ref().map(|d| d.name());
+            assert_eq!(name, Some("pageSetup"), "{what}: a double-click opens Page Setup");
+            h.state_mut().dialog = None;
+            for _ in 0..3 {
+                h.step();
+            }
+        }
+    }
+
     #[test]
     fn ruler_tab_gestures_are_primary_only_and_cancellable() {
         use egui::{Event, Key, PointerButton};
         use wordcraft_doc::props::TabAlign;
         let mut a = WordApp::new(wordcraft_engine::Session::new(wordcraft_doc::Document::new()), Default::default());
+        // The ruler's inch grid (centimetres are the default since UNITS.1).
+        a.session.prefs.units = Some(wordcraft_geom::Unit::Inches);
         a.run("text.insert", json!({"text": "Name\tScore\rSecond"})).unwrap();
         a.run("view.ruler", json!({"value": true})).unwrap();
         a.run("view.commentsPane", json!({"value": false})).unwrap();
@@ -5666,6 +6679,8 @@ mod tests {
         use egui::{Event, PointerButton};
         use wordcraft_doc::props::TabAlign;
         let mut a = WordApp::new(wordcraft_engine::Session::new(wordcraft_doc::Document::new()), Default::default());
+        // The ruler's inch grid (centimetres are the default since UNITS.1).
+        a.session.prefs.units = Some(wordcraft_geom::Unit::Inches);
         a.run("text.insert", json!({"text": "Name\tScore"})).unwrap();
         a.run("view.ruler", json!({"value": true})).unwrap();
         a.run("view.commentsPane", json!({"value": false})).unwrap();
@@ -5949,6 +6964,96 @@ mod upstream_crop_tests {
             }
             assert!(crate::crop::active(h.state()).is_some(), "crop mode is active after clicking Crop in context menu");
         }
+    }
+
+    /// A right-click inside a text box (a stamp on the memo template) puts the caret in its text,
+    /// as in Word, so its menu can save it as a stamp; outside it goes back to the body.
+    #[test]
+    fn right_click_inside_a_text_box_puts_the_caret_in_it() {
+        let mut app = WordApp::new(wordcraft_engine::Session::new(wordcraft_doc::Document::from_text("x")), Default::default());
+        app.run("file.new", json!({"template": "memo"})).unwrap();
+        app.run("insert.stamp", json!({"id": "receive"})).unwrap();
+        let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(1440.0, 900.0)).build_ui_state(
+            |ui, app: &mut WordApp| {
+                let ctx = ui.ctx().clone();
+                app.logic(&ctx);
+                app.ui(ui);
+            },
+            app,
+        );
+        for _ in 0..6 {
+            h.step();
+        }
+        let at_obj = h.state().session.sel.anchor.clone();
+        let (page, rect) = h.state_mut().session.layout().object(&at_obj, 0).map(|o| (o.page, o.rect)).expect("laid out");
+        let right_click = |h: &mut egui_kittest::Harness<WordApp>, x: f32, y: f32| {
+            let at = page_to_screen(h.state_mut(), page, x, y).expect("on screen");
+            h.event(egui::Event::PointerMoved(at));
+            for pressed in [true, false] {
+                h.event(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Secondary, pressed, modifiers: Default::default() });
+                h.step();
+            }
+            h.step();
+        };
+        let close_menu = |h: &mut egui_kittest::Harness<WordApp>| {
+            h.state_mut().canvas.context_menu_open = false;
+            h.step();
+        };
+        right_click(&mut h, rect.x - 100.0, rect.y + rect.h + 60.0);
+        assert_eq!(h.state().session.sel.focus.story, StoryRef::Body);
+        assert!(h.state().session.sel.is_collapsed(), "the stamp let go: {:?}", h.state().session.sel);
+        close_menu(&mut h);
+        right_click(&mut h, rect.x + rect.w / 2.0, rect.y + rect.h / 2.0);
+        assert!(wordcraft_engine::cmd::stamps::caret_in_text_box(&h.state().session), "{:?}", h.state().session.sel);
+        assert!(crate::widgets::enabled(h.state(), "ui.saveAsStamp"));
+        close_menu(&mut h);
+        right_click(&mut h, rect.x - 100.0, rect.y + rect.h + 60.0);
+        assert_eq!(h.state().session.sel.focus.story, StoryRef::Body);
+    }
+
+    /// Right-click a stamp (a text box) › Save as Stamp… opens the Stamp pane with the focus in
+    /// its name box; a name and Enter keep it in My Stamps (STAMP.4).
+    #[test]
+    fn context_menu_saves_a_text_box_as_a_stamp() {
+        use egui_kittest::kittest::Queryable;
+        let mut app = WordApp::new(wordcraft_engine::Session::new(wordcraft_doc::Document::from_text("x")), Default::default());
+        app.run("insert.stamp", json!({"id": "trueCopy", "place": "topRight"})).unwrap();
+        let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(1440.0, 900.0)).build_ui_state(
+            |ui, app: &mut WordApp| {
+                let ctx = ui.ctx().clone();
+                app.logic(&ctx);
+                app.ui(ui);
+            },
+            app,
+        );
+        for _ in 0..6 {
+            h.step();
+        }
+        let at_obj = h.state().session.sel.anchor.clone();
+        let (page, rect) = h.state_mut().session.layout().object(&at_obj, 0).map(|o| (o.page, o.rect)).expect("laid out");
+        let at = page_to_screen(h.state_mut(), page, rect.x + rect.w / 2.0, rect.y + 4.0).expect("on screen");
+        h.event(egui::Event::PointerMoved(at));
+        for pressed in [true, false] {
+            h.event(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Secondary, pressed, modifiers: Default::default() });
+            h.step();
+        }
+        h.step();
+        assert!(h.state().canvas.context_menu_open);
+        h.get_by_label("Save as Stamp… ").click();
+        for _ in 0..4 {
+            h.step();
+        }
+        assert!(h.state().stamp_pane);
+        assert_eq!(crate::panes::right_active(&h.ctx), Some("stamps"));
+        assert!(h.ctx.memory(|m| m.focused()).is_some(), "the name box has the focus");
+        h.event(egui::Event::Text("สำเนาของฝ่าย".into()));
+        h.step();
+        h.event(egui::Event::Key { key: egui::Key::Enter, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() });
+        for _ in 0..3 {
+            h.step();
+        }
+        let names: Vec<String> = h.state().session.prefs.user_stamps.iter().map(|s| s.name.clone()).collect();
+        assert_eq!(names, ["สำเนาของฝ่าย"]);
     }
 
     #[test]

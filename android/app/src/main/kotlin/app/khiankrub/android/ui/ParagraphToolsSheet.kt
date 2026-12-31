@@ -93,6 +93,7 @@ internal fun ParagraphToolsSheet(
     onSelectBulletKind: (kind: String) -> Unit,
     onSelectNumberingKind: (kind: String) -> Unit,
     onSelectMultilevelKind: (kind: String) -> Unit,
+    onSelectOfficialThaiList: (style: String, digits: String) -> Unit,
     onTurnOffList: () -> Unit,
     onRestartNumbering: () -> Unit,
     onContinueNumbering: () -> Unit,
@@ -202,6 +203,7 @@ internal fun ParagraphToolsSheet(
                         onSelectBulletKind = onSelectBulletKind,
                         onSelectNumberingKind = onSelectNumberingKind,
                         onSelectMultilevelKind = onSelectMultilevelKind,
+                        onSelectOfficialThaiList = onSelectOfficialThaiList,
                         onTurnOffList = onTurnOffList,
                         onRestartNumbering = onRestartNumbering,
                         onContinueNumbering = onContinueNumbering,
@@ -281,6 +283,7 @@ private fun ListsAndIndentTab(
     onSelectBulletKind: (String) -> Unit,
     onSelectNumberingKind: (String) -> Unit,
     onSelectMultilevelKind: (String) -> Unit,
+    onSelectOfficialThaiList: (style: String, digits: String) -> Unit,
     onTurnOffList: () -> Unit,
     onRestartNumbering: () -> Unit,
     onContinueNumbering: () -> Unit,
@@ -483,6 +486,87 @@ private fun ListsAndIndentTab(
             ) {
                 Box(contentAlignment = Alignment.Center) {
                     Text("๑.๑.๑ หลายระดับไทย", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.SemiBold)
+                }
+            }
+        }
+
+        // Thai Official Document Level Styles (KhianKrub 0.27.1 list.levelStyle)
+        var officialUseThaiDigits by remember { mutableStateOf(true) }
+        Spacer(Modifier.height(4.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Text(
+                text = "ลำดับเลขหนังสือราชการไทย",
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = FontWeight.Bold,
+                color = KhianKrubColors.BandNavy,
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                Surface(
+                    shape = RoundedCornerShape(6.dp),
+                    color = if (officialUseThaiDigits) KhianKrubColors.BandNavy else MaterialTheme.colorScheme.surfaceVariant,
+                    modifier = Modifier.clickable { officialUseThaiDigits = true },
+                ) {
+                    Text(
+                        text = "เลขไทย ๑.๑",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (officialUseThaiDigits) Color.White else MaterialTheme.colorScheme.onSurface,
+                        fontWeight = if (officialUseThaiDigits) FontWeight.Bold else FontWeight.Normal,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                    )
+                }
+                Surface(
+                    shape = RoundedCornerShape(6.dp),
+                    color = if (!officialUseThaiDigits) KhianKrubColors.BandNavy else MaterialTheme.colorScheme.surfaceVariant,
+                    modifier = Modifier.clickable { officialUseThaiDigits = false },
+                ) {
+                    Text(
+                        text = "อารบิก 1.1",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (!officialUseThaiDigits) Color.White else MaterialTheme.colorScheme.onSurface,
+                        fontWeight = if (!officialUseThaiDigits) FontWeight.Bold else FontWeight.Normal,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                    )
+                }
+            }
+        }
+        val officialDigits = if (officialUseThaiDigits) "thai" else "arabic"
+        val officialStyles = listOf(
+            "joined" to if (officialUseThaiDigits) "๑.๑.๑ ต่อเนื่อง" else "1.1.1 ต่อเนื่อง",
+            "parenDecimal" to if (officialUseThaiDigits) "(๑) (๒)" else "(1) (2)",
+            "parenThaiLetters" to "(ก) (ข)",
+            "thaiLetterDot" to "ก. ข.",
+            "thaiLetterParen" to "ก) ข)",
+            "decimalDot" to if (officialUseThaiDigits) "๑. ๒." else "1. 2.",
+        )
+        for (row in officialStyles.chunked(3)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                for ((styleKey, label) in row) {
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
+                        border = BorderStroke(0.8.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(34.dp)
+                            .clickable { onSelectOfficialThaiList(styleKey, officialDigits) },
+                    ) {
+                        Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 4.dp)) {
+                            Text(
+                                text = label,
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
                 }
             }
         }

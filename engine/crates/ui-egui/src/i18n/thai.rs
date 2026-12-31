@@ -218,6 +218,17 @@ const COMMON_DIALOGS: &[(&str, &[&str])] = &[
     ("tableProperties", &["Row", "Column", "Cell"]),
     ("caption", &[]),
     ("crossReference", &[]),
+    // Mail merge (MAILMERGE.1), with a list loaded so each one draws.
+    ("newRecipientList", &["Filter and Sort"]),
+    ("recipientList", &["Filter and Sort"]),
+    ("insertMergeField", &[]),
+    ("findRecipient", &[]),
+    ("ruleIf", &[]),
+    ("ruleSkipIf", &[]),
+    ("matchFields", &[]),
+    ("checkErrors", &[]),
+    ("envelopes", &[]),
+    ("labels", &[]),
     ("toc", &[]),
     ("noteOptions", &[]),
     ("trackChangesOptions", &[]),
@@ -234,6 +245,7 @@ const OPTION_PANES: &[&str] = &["general", "display", "proofing", "save", "langu
 fn seen_in_common_dialogs() -> BTreeSet<(String, String)> {
     let mut h = window();
     h.state_mut().ui.language = "en".into();
+    let _ = h.state_mut().run("mailings.recipients", json!({"csv": "First Name,City\nAda,London"}));
     h.run_steps(4);
     record::start();
     for (name, tabs) in COMMON_DIALOGS {
@@ -291,7 +303,7 @@ fn shape_format_controls_and_effects_are_translated() {
     h.run_steps(4);
     // The Shape pane (owner, 2026-11-16): its sub-panels (2026-11-18), the first one's sections and
     // rows, and the WordArt buttons.
-    for label in ["สีและเส้น", "เอฟเฟกต์", "ขนาดและที่ตั้ง", "พื้นที่", "เส้น", "ความหนา:", "สีเติมข้อความ", "เส้นกรอบข้อความ", "เอฟเฟกต์ข้อความ"]
+    for label in ["สีและเส้น", "เอฟเฟกต์", "ขนาด/จัดเรียง", "การเติม", "เส้น", "ความหนา", "สีเติมข้อความ", "เส้นกรอบข้อความ", "เอฟเฟกต์ข้อความ"]
     {
         assert!(h.query_by_label(label).is_some(), "missing translated control: {label}");
     }
@@ -349,6 +361,16 @@ fn chart_design_controls_are_translated() {
 fn home_menu_labels_are_translated() {
     let th = Lang::from_code("th").unwrap();
     for label in [
+        "Light",
+        "Dark",
+        "Use system setting",
+        "Update to Match Selection",
+        "Add to Quick Access Toolbar",
+        "Remove from Quick Access Toolbar",
+        "Customize the Ribbon…",
+        "Customize Quick Access Toolbar…",
+        "Remove Pen",
+        "Remove from My Lists",
         "Advanced Find…",
         "Go To…",
         "Select All",

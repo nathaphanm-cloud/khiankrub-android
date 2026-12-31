@@ -51,6 +51,10 @@ pub const TABLE: &[(&str, Class)] = &[
     ("zotero", Class::Layer(5)),
     // Chart part formats, shared by the three KrubOffice apps; no egui.
     ("krub-chart-format", Class::Layer(0)),
+    // QR codes (QR.1), shared by the three KrubOffice apps; no egui.
+    ("krub-qr", Class::Layer(0)),
+    // Thai-safe Find and Replace (REPLEX.1), shared by the three KrubOffice apps; no egui.
+    ("krub-thai-find", Class::Layer(0)),
     ("krub-icons", Class::Layer(6)),
     ("ui-egui", Class::Layer(6)),
     ("testkit", Class::Testkit),
@@ -218,7 +222,10 @@ pub fn from_metadata(meta: &Value) -> Result<Vec<Crate>, String> {
                 Some("build") => DepKind::Build,
                 _ => DepKind::Normal,
             };
-            let workspace = members.contains(&dname.as_str()) || d["path"].is_string();
+            // The crates the three apps share live in their own repository (chanonss/krub-ui);
+            // the layers hold for them too.
+            let shared = d["source"].as_str().is_some_and(|s| s.contains("chanonss/krub-ui"));
+            let workspace = shared || members.contains(&dname.as_str()) || d["path"].is_string();
             deps.push(Dep { name: dname, kind, workspace });
         }
         out.push(Crate { name, deps });

@@ -3,9 +3,11 @@
 
 package app.khiankrub.android.ui
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -22,15 +24,20 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Article
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.FontDownload
 import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.MenuBook
 import androidx.compose.material.icons.filled.Restore
+import androidx.compose.material.icons.filled.School
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -64,8 +71,10 @@ fun HomeScreen(
     recentDocs: List<RecentDocEntry>,
     recoveryName: String?,
     onNewDocument: () -> Unit,
+    onNewFromTemplate: (templateId: String, defaultFileName: String) -> Unit,
     onOpenDocument: () -> Unit,
     onOpenRecent: (RecentDocEntry) -> Unit,
+    onRemoveRecent: (RecentDocEntry) -> Unit,
     onClearRecents: () -> Unit,
     onRestoreRecovery: () -> Unit,
     onDiscardRecovery: () -> Unit,
@@ -237,6 +246,76 @@ fun HomeScreen(
                         }
                     }
 
+                    Spacer(Modifier.height(16.dp))
+
+                    // Built-in Thai Official Templates
+                    Text(
+                        text = "แม่แบบเอกสารไทยพร้อมใช้",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        val templates = listOf(
+                            Triple("memo", "บันทึกข้อความ", "ตราครุฑ · มาตรฐานราชการ") to ("บันทึกข้อความ.docx" to Icons.Default.Article),
+                            Triple("external-letter", "หนังสือภายนอก", "ตราครุฑ · ระเบียบสารบรรณ") to ("หนังสือภายนอก.docx" to Icons.Default.MenuBook),
+                            Triple("rmutk-project", "รูปเล่มโครงงาน", "หน้าปก · สารบัญ · บทที่ 1–5") to ("รูปเล่มโครงงาน.docx" to Icons.Default.School),
+                        )
+                        for ((meta, extra) in templates) {
+                            val (tplId, title, subtitle) = meta
+                            val (defaultName, icon) = extra
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = MaterialTheme.colorScheme.surface,
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f)),
+                                tonalElevation = 1.dp,
+                                modifier = Modifier
+                                    .width(158.dp)
+                                    .clickable(enabled = fontsReady) { onNewFromTemplate(tplId, defaultName) },
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(12.dp),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                                ) {
+                                    Surface(
+                                        shape = RoundedCornerShape(8.dp),
+                                        color = KhianKrubColors.BandNavy,
+                                        modifier = Modifier.size(32.dp),
+                                    ) {
+                                        Box(contentAlignment = Alignment.Center) {
+                                            Icon(
+                                                imageVector = icon,
+                                                contentDescription = null,
+                                                tint = KhianKrubColors.BandGold,
+                                                modifier = Modifier.size(18.dp),
+                                            )
+                                        }
+                                    }
+                                    Spacer(Modifier.height(2.dp))
+                                    Text(
+                                        text = title,
+                                        style = MaterialTheme.typography.labelLarge,
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    Text(
+                                        text = subtitle,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                            }
+                        }
+                    }
+
                     Spacer(Modifier.height(14.dp))
 
                     Surface(
@@ -337,6 +416,17 @@ fun HomeScreen(
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     )
                                 }
+                            }
+                            IconButton(
+                                onClick = { onRemoveRecent(entry) },
+                                modifier = Modifier.size(32.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Close,
+                                    contentDescription = "ลบออกจากรายการล่าสุด",
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
+                                    modifier = Modifier.size(18.dp),
+                                )
                             }
                         }
                     }

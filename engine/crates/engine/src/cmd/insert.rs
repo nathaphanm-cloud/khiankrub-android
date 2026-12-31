@@ -7,6 +7,7 @@ use wordcraft_doc::{Block, Paragraph, PartKind, Path, Pos, StoryRef, Table, para
 
 use super::{delete_selection, sel_result, split_para, type_text};
 use crate::{CmdError, CmdResult, CommandSpec, Selection, Session, p};
+use std::collections::BTreeSet;
 
 pub fn specs() -> Vec<CommandSpec> {
     vec![
@@ -35,6 +36,9 @@ pub fn specs() -> Vec<CommandSpec> {
             }),
         CommandSpec::new("insert.link", "Link", "Insert › Links", link).key("Mod+K").params(
             r#"{"url": string} | {"bookmark": name} | {"heading": block (see link.targets)} | {"top": true}, "text"?: string (Place in This Document: a bookmark, a heading or the top of the document)"#,
+        ),
+        CommandSpec::new("insert.qrCode", "QR Code", "Insert › Links", qr_code).params(
+            r#"{"text": string (a link or any text), "size"?: pt (default 4 cm), "color"?: "RRGGBB" (default black), "caption"?: bool (default true: the text in a centred line under the code), "logo"?: base64 PNG/JPG (a logo in the middle; the code is then made at level H), "logoSize"?: 0|1|2 (small, medium (default), large)}"#,
         ),
         CommandSpec::new("link.targets", "Link", "Insert › Links", link_targets).pure(),
         CommandSpec::new("insert.removeLink", "Remove Hyperlink", "Insert › Links", |s, _| super::format::apply(s, &|c| {
@@ -82,6 +86,9 @@ pub fn specs() -> Vec<CommandSpec> {
             sel_result(s)
         }),
         CommandSpec::new("insert.removeHeader", "Remove Header", "Insert › Header & Footer › Header", |s, _| {
+            if remove_first_hf(s, true)? {
+                return sel_result(s);
+            }
             s.doc.last_section.headers = Default::default();
             for path in s.doc.para_paths(StoryRef::Body) {
                 if s.doc.para(StoryRef::Body, &path).is_some_and(|p| p.section.is_some())
@@ -100,13 +107,15 @@ pub fn specs() -> Vec<CommandSpec> {
             sel_result(s)
         }),
         CommandSpec::new("insert.removeFooter", "Remove Footer", "Insert › Header & Footer › Footer", |s, _| {
-            s.doc.last_section.footers = Default::default();
-            for path in s.doc.para_paths(StoryRef::Body) {
-                if s.doc.para(StoryRef::Body, &path).is_some_and(|p| p.section.is_some())
-                    && let Ok(p) = s.doc.para_mut(StoryRef::Body, &path)
-                    && let Some(sec) = p.section.as_mut()
-                {
-                    sec.footers = Default::default();
+            if !remove_first_hf(s, false)? {
+                s.doc.last_section.footers = Default::default();
+                for path in s.doc.para_paths(StoryRef::Body) {
+                    if s.doc.para(StoryRef::Body, &path).is_some_and(|p| p.section.is_some())
+                        && let Ok(p) = s.doc.para_mut(StoryRef::Body, &path)
+                        && let Some(sec) = p.section.as_mut()
+                    {
+                        sec.footers = Default::default();
+                    }
                 }
             }
             if let StoryRef::Part(id) = s.sel.focus.story
@@ -138,8 +147,14 @@ pub fn specs() -> Vec<CommandSpec> {
             })
         }),
         CommandSpec::new("insert.textFromFile", "Text from File", "Insert › Text › Object", |s, v| {
-            let path = p::req_str(v, "path")?;
-            let doc = crate::io::open_path(std::path::Path::new(path)).map_err(CmdError::Failed)?;
+            let doc = if let Some(data) = p::str(v, "data") {
+                let bytes = base64_decode(data).ok_or_else(|| CmdError::Params("bad base64 data".into()))?;
+                let name = p::str(v, "path").unwrap_or("file.txt");
+                crate::io::open_bytes(name, &bytes).map_err(CmdError::Failed)?
+            } else {
+                let path = p::req_str(v, "path")?;
+                crate::io::open_path(std::path::Path::new(path)).map_err(CmdError::Failed)?
+            };
             let mut frag = doc.body_fragment();
             super::paste::unlink_sections(&mut frag.blocks);
             let at = delete_selection(s)?;
@@ -147,7 +162,7 @@ pub fn specs() -> Vec<CommandSpec> {
             s.sel = Selection::caret(end);
             sel_result(s)
         })
-        .params(r#"{"path": string}"#),
+        .params(r#"{"path"?: string, "data"?: base64}"#),
     ]
 }
 
@@ -480,6 +495,74 @@ fn link(s: &mut Session, v: &Value) -> CmdResult {
     sel_result(s)
 }
 
+/// Insert › QR Code (QR.1, owner 2026-12-01): `text` as a QR code picture (`krub_qr`, made here,
+/// nothing sent anywhere) `size` points square, in a centred paragraph of its own, with the text
+/// in a centred line under it (a link when it is a web or mail address). Text after the caret
+/// moves to the paragraph after, with the paragraph's own alignment. One undo step.
+fn qr_code(s: &mut Session, v: &Value) -> CmdResult {
+    let text = krub_qr::clean(p::str(v, "text").unwrap_or("")).to_string();
+    let ink = match p::str(v, "color") {
+        Some(c) => Rgb::parse(c).ok_or_else(|| CmdError::Params(format!("bad color {c:?}: use RRGGBB")))?,
+        None => Rgb::BLACK,
+    };
+    let size = p::f32(v, "size").unwrap_or(krub_qr::cm_to_pt(4.0)).clamp(18.0, 600.0);
+    let caption = p::bool(v, "caption").unwrap_or(true);
+    let logo = match p::str(v, "logo") {
+        Some(data) => Some(krub_qr::Logo::from_base64(data).map_err(|e| CmdError::Params(e.to_string()))?),
+        None => None,
+    };
+    let logo_size = p::f32(v, "logoSize").map_or(krub_qr::DEFAULT_LOGO_SIZE, |n| n.clamp(0.0, (krub_qr::LOGO_SIZES.len() - 1) as f32) as usize);
+    let png = krub_qr::png_with(&text, [ink.0, ink.1, ink.2], krub_qr::PNG_TARGET, logo.as_ref().map(|l| (l, logo_size)))
+        .map_err(|e| CmdError::Params(e.to_string()))?;
+    // A caret inside a hyperlink (the right-click menu's case) puts the code after the link, not
+    // in the middle of it.
+    if s.sel.is_collapsed() {
+        let at = s.sel.focus.clone();
+        if let Some(end) = s.doc.para_at(&at).and_then(|p| {
+            p.run_ranges().find(|(r, c)| r.start < at.off && at.off < r.end && c.link.as_deref().is_some_and(|l| !l.is_empty())).map(|(r, _)| r.end)
+        }) {
+            s.sel = Selection::caret(Pos { off: end, ..at });
+        }
+    }
+    let at = delete_selection(s)?;
+    let align = s.doc.para_at(&at).map(|p| p.props.align).ok_or_else(|| CmdError::Failed("no paragraph at caret".into()))?;
+    // The code starts a paragraph of its own.
+    let at = if at.off > 0 { split_para(s, &at)? } else { at };
+    s.sel = Selection::caret(at.clone());
+    let mut r = place_picture(s, png, Some(size), &text)?;
+    set_align(s, &at, Some(Align::Center))?;
+    if caption {
+        let at = s.sel.focus.clone();
+        let line = split_para(s, &at)?;
+        set_align(s, &line, Some(Align::Center))?;
+        let mut props = s.typing_props();
+        props.ins = None;
+        props.del = None;
+        props.fmt_change = None;
+        if wordcraft_doc::link::is_web_or_mail_link(&text) {
+            props.link = Some(text.clone());
+            props.style = Some("Hyperlink".to_string());
+        }
+        let end = s.doc.insert_text(&line, &text, &props)?;
+        s.sel = Selection::caret(end);
+    }
+    // What follows goes on in a paragraph aligned as before.
+    let at = s.sel.focus.clone();
+    let next = split_para(s, &at)?;
+    set_align(s, &next, align)?;
+    s.sel = Selection::caret(next);
+    s.pending = Some(CharProps::default());
+    r["qr"] = json!(text);
+    Ok(r)
+}
+
+fn set_align(s: &mut Session, at: &Pos, align: Option<Align>) -> Result<(), CmdError> {
+    let para = s.doc.para_mut(at.story, &at.path)?;
+    para.props.align = align;
+    para.touch();
+    Ok(())
+}
+
 /// Whether `name` can name a bookmark: no spaces, at most 40 characters, not starting with a digit.
 pub fn bookmark_name_ok(name: &str) -> bool {
     !name.is_empty() && !name.contains(' ') && name.len() <= 40 && !name.chars().next().is_some_and(|c| c.is_ascii_digit())
@@ -647,6 +730,36 @@ fn edit_hf(s: &mut Session, v: &Value, header: bool) -> CmdResult {
     s.touch();
     s.sel = Selection::caret(s.doc.end_of(StoryRef::Part(id)));
     Ok(json!({"story": id}))
+}
+
+/// Remove the first-page variant while it is being edited, keeping the other page variants
+/// (upstream WordCraft 009a94b).
+fn remove_first_hf(s: &mut Session, header: bool) -> Result<bool, CmdError> {
+    let StoryRef::Part(story) = s.sel.focus.story else { return Ok(false) };
+    let page = s.page_hint;
+    let layout = s.layout();
+    let Some(page) = layout.pages.get(page) else { return Ok(false) };
+    let shown = if header { page.header_story } else { page.footer_story };
+    if page.hf_slot != wordcraft_layout::HfSlot::First || shown != Some(story) {
+        return Ok(false);
+    }
+    let index = page.section;
+    let sections = s.doc.sections();
+    let Some(&(end, _)) = sections.get(index) else { return Ok(false) };
+    let last = index + 1 == sections.len();
+    let inherits_first = sections[..index].iter().any(|(_, sec)| if header { sec.headers.first.is_some() } else { sec.footers.first.is_some() });
+    // An absent slot would show the previous section's first-page story again.
+    let replacement = if inherits_first {
+        let (kind, style) = if header { (PartKind::Header, "Header") } else { (PartKind::Footer, "Footer") };
+        Some(s.doc.try_add_part(kind, vec![para_block(Paragraph::new().styled(style))])?)
+    } else {
+        None
+    };
+    let section = if last { &mut s.doc.last_section } else { s.doc.section_mut(end) };
+    let set = if header { &mut section.headers } else { &mut section.footers };
+    set.first = replacement;
+    s.sel = s.hf_return.take().unwrap_or_else(|| Selection::caret(s.doc.start_of(StoryRef::Body)));
+    Ok(true)
 }
 
 /// The header (or footer) page `page` shows, if any; an error for a page that isn't there.
@@ -956,6 +1069,68 @@ fn placed_baseline(s: &mut Session, id: u32, at: usize, changed: bool) -> Option
     None
 }
 
+fn story_has_page_field(doc: &wordcraft_doc::Document, story: StoryRef, except: Option<usize>) -> bool {
+    let Some(blocks) = doc.story(story) else { return false };
+    let mut seen = BTreeSet::from([story]);
+    let mut pending: Vec<&Block> = blocks.iter().enumerate().filter(|(i, _)| Some(*i) != except).map(|(_, b)| &**b).collect();
+    while let Some(block) = pending.pop() {
+        let para = match block {
+            Block::Para(para) => para,
+            Block::Table(table) => {
+                pending.extend(table.rows.iter().flat_map(|r| &r.cells).flat_map(|c| &c.blocks).map(|b| &**b));
+                continue;
+            }
+        };
+        for object in &para.objects {
+            if matches!(object, InlineObject::Field { instr, .. } | InlineObject::FieldStart { instr, .. } if instr.split_whitespace().next().is_some_and(|name| name.eq_ignore_ascii_case("PAGE")))
+            {
+                return true;
+            }
+            for id in object.text_boxes() {
+                if let Some(part) = doc.parts.get(&id).filter(|part| part.kind == PartKind::TextBox)
+                    && seen.insert(StoryRef::Part(id))
+                {
+                    pending.extend(part.blocks.iter().map(|b| &**b));
+                }
+            }
+        }
+    }
+    false
+}
+
+fn page_number_paragraph(style: &str, align: Align, x_of_y: bool) -> Result<Paragraph, CmdError> {
+    let field = InlineObject::Field { instr: "PAGE".into(), result: "1".into(), locked: false, dirty: false, code: false, form: String::new() };
+    let mut para = Paragraph::new().styled(style);
+    para.props.align = Some(align);
+    para.props.tabs = Some(vec![TabStop { pos: 0.0, align: TabAlign::Clear, leader: Default::default() }]);
+    if x_of_y {
+        para.insert_text(0, "Page  of ", &CharProps::default())?;
+        para.insert_object(5, field, &CharProps { bold: Some(true), ..Default::default() })?;
+        let end = para.len();
+        para.insert_object(
+            end,
+            InlineObject::Field { instr: "NUMPAGES".into(), result: "1".into(), locked: false, dirty: false, code: false, form: String::new() },
+            &CharProps { bold: Some(true), ..Default::default() },
+        )?;
+    } else {
+        para.insert_object(0, field, &CharProps::default())?;
+    }
+    Ok(para)
+}
+
+// Only cached display text is transferable; instructions, flags and formatting remain part of ownership.
+fn copy_page_number_results(to: &mut Paragraph, from: &Paragraph) {
+    for object in &mut to.objects {
+        let InlineObject::Field { instr, result, .. } = object else { continue };
+        if let Some(cached) = from.objects.iter().find_map(|object| match object {
+            InlineObject::Field { instr: source, result, .. } if source.as_str() == instr.as_str() => Some(result),
+            _ => None,
+        }) {
+            result.clone_from(cached);
+        }
+    }
+}
+
 fn page_number(s: &mut Session, v: &Value) -> CmdResult {
     let position = p::str(v, "position").unwrap_or("bottom");
     let align = match p::str(v, "align").unwrap_or("center") {
@@ -974,22 +1149,61 @@ fn page_number(s: &mut Session, v: &Value) -> CmdResult {
     }
     let header = position == "top";
     let id = hf_part(s, header);
-    let mut para = Paragraph::new().styled(if header { "Header" } else { "Footer" });
-    para.props.align = Some(align);
-    para.props.tabs = Some(vec![TabStop { pos: 0.0, align: TabAlign::Clear, leader: Default::default() }]);
-    if x_of_y {
-        para.insert_text(0, "Page  of ", &CharProps::default())?;
-        para.insert_object(5, field, &CharProps { bold: Some(true), ..Default::default() })?;
-        let end = para.len();
-        para.insert_object(
-            end,
-            InlineObject::Field { instr: "NUMPAGES".into(), result: "1".into(), locked: false, dirty: false, code: false, form: String::new() },
-            &CharProps { bold: Some(true), ..Default::default() },
-        )?;
-    } else {
-        para.insert_object(0, field, &CharProps::default())?;
+    let story = StoryRef::Part(id);
+    let style = if header { "Header" } else { "Footer" };
+    let mut para = page_number_paragraph(style, align, x_of_y)?;
+    // Replace only a top-level paragraph matching our generated structure. User text,
+    // field switches/metadata and paragraph/run formatting must not be mistaken for a gallery number.
+    // Cached field results and paragraph-mark formatting survive gallery changes and identical requests.
+    if story_has_page_field(&s.doc, story, None) {
+        let generated = s.doc.story(story).and_then(|blocks| {
+            blocks.iter().enumerate().find_map(|(i, block)| {
+                let Block::Para(existing) = &**block else { return None };
+                let Some(align @ (Align::Left | Align::Center | Align::Right)) = existing.props.align else { return None };
+                [false, true]
+                    .into_iter()
+                    .any(|x_of_y| {
+                        page_number_paragraph(style, align, x_of_y).is_ok_and(|mut p| {
+                            if p.objects.len() != existing.objects.len() {
+                                return false;
+                            }
+                            p.mark = existing.mark.clone();
+                            copy_page_number_results(&mut p, existing);
+                            *existing == p
+                        })
+                    })
+                    .then_some((i, existing))
+            })
+        });
+        // More than one PAGE makes ownership ambiguous, including in tables or anchored text
+        // boxes. The traversal visits each story once so cycles cannot hang insertion.
+        if let Some((i, existing)) = generated
+            && !story_has_page_field(&s.doc, story, Some(i))
+        {
+            para.mark = existing.mark.clone();
+            copy_page_number_results(&mut para, existing);
+            let replacement = para_block(para);
+            if s.doc.story(story).and_then(|blocks| blocks.get(i)) != Some(&replacement) {
+                let block = s.doc.story_mut(story)?.get_mut(i).ok_or_else(|| CmdError::Failed("page-number paragraph is missing".into()))?;
+                *block = replacement;
+            }
+        }
+        return Ok(json!({"story": id}));
     }
-    s.doc.set_story(StoryRef::Part(id), vec![para_block(para)])?;
+    let blocks = s.doc.story_mut(story)?;
+    // A DOCX round trip can add paragraph-mark formatting to the otherwise untouched
+    // Header/Footer placeholder. Reuse it without losing that formatting or adding a blank line.
+    if let [block] = blocks.as_slice()
+        && let Block::Para(existing) = &**block
+    {
+        let mut placeholder = Paragraph::new().styled(style);
+        placeholder.mark = existing.mark.clone();
+        if *existing == placeholder {
+            para.mark = existing.mark.clone();
+            blocks.clear();
+        }
+    }
+    blocks.push(para_block(para));
     Ok(json!({"story": id}))
 }
 
@@ -1343,6 +1557,78 @@ mod tests {
         assert_eq!(s.run("insert.editHeader", &json!({"page": 0})).unwrap()["story"].as_u64(), Some(first as u64));
         assert!(s.run("insert.editHeader", &json!({"page": 99})).is_err());
         assert!(s.run("insert.editHeader", &json!({"page": u64::MAX})).is_err());
+    }
+
+    #[test]
+    fn removing_a_first_page_header_or_footer_keeps_the_default() {
+        let mut s = two_pages();
+        s.run("layout.differentFirstPage", &json!({"value": true})).unwrap();
+        for (cmd, page, text) in [
+            ("insert.editHeader", 0, "Cover header"),
+            ("insert.editHeader", 1, "Default header"),
+            ("insert.editFooter", 0, "Cover footer"),
+            ("insert.editFooter", 1, "Default footer"),
+        ] {
+            s.run(cmd, &json!({"page": page})).unwrap();
+            s.run("text.insert", &json!({"text": text})).unwrap();
+            s.run("insert.closeHeader", &json!({})).unwrap();
+        }
+        let page_stories = |s: &mut Session| {
+            let pages = &s.layout().pages;
+            assert_eq!(pages.len(), 2);
+            [(pages[0].header_story, pages[0].footer_story), (pages[1].header_story, pages[1].footer_story)]
+        };
+        let [first, default] = page_stories(&mut s);
+        assert!(first.0.is_some() && first.1.is_some());
+        assert!(default.0.is_some() && default.1.is_some());
+        assert_ne!(first, default);
+
+        s.run("insert.editHeader", &json!({"page": 0})).unwrap();
+        s.run("insert.removeHeader", &json!({})).unwrap();
+        assert_eq!(page_stories(&mut s), [(None, first.1), default]);
+        assert_eq!(s.sel.focus.story, StoryRef::Body);
+        s.run("edit.undo", &json!({})).unwrap();
+        assert_eq!(page_stories(&mut s), [first, default]);
+        s.run("insert.closeHeader", &json!({})).unwrap();
+
+        s.run("insert.editFooter", &json!({"page": 0})).unwrap();
+        s.run("insert.removeFooter", &json!({})).unwrap();
+        assert_eq!(page_stories(&mut s), [(first.0, None), default]);
+        assert_eq!(s.sel.focus.story, StoryRef::Body);
+        s.run("edit.undo", &json!({})).unwrap();
+        assert_eq!(page_stories(&mut s), [first, default]);
+    }
+
+    #[test]
+    fn removing_an_inherited_first_page_header_keeps_the_previous_section() {
+        let mut s = two_pages();
+        s.run("layout.differentFirstPage", &json!({"value": true})).unwrap();
+        let first = s.run("insert.editHeader", &json!({"page": 0})).unwrap()["story"].as_u64().unwrap() as u32;
+        s.run("text.insert", &json!({"text": "Cover header"})).unwrap();
+        s.run("insert.closeHeader", &json!({})).unwrap();
+        s.run("layout.break", &json!({"kind": "nextPage"})).unwrap();
+        s.run("text.insert", &json!({"text": "Section two"})).unwrap();
+        s.run("layout.differentFirstPage", &json!({"value": true})).unwrap();
+        // Start with a linked first-page slot in the later section.
+        s.doc.last_section.headers.first = None;
+        s.touch();
+        let page = s.layout().pages.iter().position(|page| page.section == 1).unwrap();
+        assert_eq!(s.layout().pages[page].header_story, Some(first));
+        s.run("insert.editHeader", &json!({"page": page})).unwrap();
+        s.run("insert.removeHeader", &json!({})).unwrap();
+        let blank = s.doc.last_section.headers.first.unwrap();
+        assert_ne!(blank, first);
+        assert_eq!(s.layout().pages[0].header_story, Some(first));
+        assert_eq!(s.layout().pages[page].header_story, Some(blank));
+        assert!(s.doc.para(StoryRef::Part(blank), &Path(vec![0])).unwrap().text.is_empty());
+
+        let saved = wordcraft_docx::write(&s.doc).unwrap();
+        let mut reopened = Session::new(wordcraft_docx::read(&saved).unwrap());
+        let reopened_layout = reopened.layout();
+        let cover = reopened_layout.pages[0].header_story.unwrap();
+        let blank = reopened_layout.pages.iter().find(|page| page.section == 1).unwrap().header_story.unwrap();
+        assert_eq!(reopened.doc.para(StoryRef::Part(cover), &Path(vec![0])).unwrap().text.as_str(), "Cover header");
+        assert!(reopened.doc.para(StoryRef::Part(blank), &Path(vec![0])).unwrap().text.is_empty());
     }
 
     fn two_pages() -> Session {

@@ -9,19 +9,29 @@ description = "WordCraft egui front end (Word-style ribbon UI); swappable: nothi
 workspace = true
 
 [dependencies]
-krub-chart-format = { path = "../krub-chart-format" }
-krub-icons = { path = "../krub-icons" }
+krub-chart-format = { workspace = true }
+krub-glass = { workspace = true }
+krub-icons = { workspace = true }
+krub-mac-menu = { workspace = true }
+krub-qr = { workspace = true }
+krub-thai-find = { path = "../krub-thai-find" }
 krub-drive = { path = "../krub-drive" }
 craft-ui = { git = "https://github.com/storytold/craft-libs", rev = "d27646a5f7c8b4fc85d9dd3213b8c88b58e0088d" }
 wordcraft-geom = { workspace = true }
 wordcraft-doc = { workspace = true }
 unicode-bidi = { workspace = true }
+# File names from Finder can be stored decomposed (`paste_picture.rs`). Already in the build.
+unicode-normalization = "0.1"
 wordcraft-fonts = { workspace = true }
+# Checks that the bundled Sarabun KrubOffice installs is a readable Thai face (`theme.rs`).
+skrifa = { workspace = true }
 wordcraft-layout = { workspace = true }
 wordcraft-render = { workspace = true }
 wordcraft-engine = { workspace = true }
 wordcraft-zotero = { workspace = true }
 egui = { workspace = true }
+# The graphics card the see-through ribbon and side panels blur with (`krub-glass`).
+egui-wgpu = { version = "0.36", default-features = false }
 serde = { workspace = true }
 serde_json = { workspace = true }
 log = { workspace = true }
@@ -35,11 +45,13 @@ sys-locale = { version = "0.3", features = ["js"] }
 # `desktop_theme.rs`). Already in the tree, with these features, through egui's own accessibility
 # bus; pinned to one version so nothing is built twice.
 [target.'cfg(target_os = "linux")'.dependencies]
-zbus = "=5.19.0"
+zbus = "=5.19.2"
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 # The browser clock (`SystemTime::now()`/`Instant::now()` panic on wasm32).
 js-sys = "0.3"
+# With the browser's own graphics on, as in the web app: it doesn't compile for wasm without.
+egui-wgpu = "0.36"
 
 [dev-dependencies]
 egui_kittest = { workspace = true, features = ["wgpu", "snapshot"] }

@@ -106,20 +106,60 @@ pub fn specs() -> Vec<CommandSpec> {
             .params(r#"{"value"?: "horizontal|down|up"} (default: the next direction after the caret cell's, like Word's button)"#)),
         t(CommandSpec::new("table.autofit", "AutoFit", "Table Layout › Cell Size", autofit).params(r#"{"mode": "contents|window|fixed"}"#)),
         t(CommandSpec::new("table.distributeColumns", "Distribute Columns", "Table Layout › Cell Size", |s, _| {
+            // Like Word: the selected columns share their width evenly; with one column (or just
+            // the caret) selected, every column does.
+            let cells = selected_cells(s);
             with_table(s, |t| {
-                let total: f32 = t.grid.iter().sum();
-                let n = t.grid.len().max(1) as f32;
-                t.grid.iter_mut().for_each(|g| *g = total / n);
+                let mut cols = selected_grid_cols(t, &cells);
+                if cols.len() < 2 {
+                    cols = (0..t.grid.len()).collect();
+                }
+                let total: f32 = cols.iter().filter_map(|&g| t.grid.get(g)).sum();
+                let n = cols.len().max(1) as f32;
+                for &g in &cols {
+                    if let Some(x) = t.grid.get_mut(g) {
+                        *x = total / n;
+                    }
+                }
                 sync_cell_widths(t);
             })
         })),
         t(CommandSpec::new("table.distributeRows", "Distribute Rows", "Table Layout › Cell Size", |s, _| {
-            with_table(s, |t| {
-                let h = t.rows.iter().filter_map(|r| r.props.height).fold(0.0f32, f32::max).max(18.0);
-                for r in &mut t.rows {
-                    r.props.height = Some(h);
+            // Like Word: only the selected rows; with one row (or just the caret), every row. The
+            // rows share the height they take now, so the table stays as tall as it was (a row
+            // whose text needs more room still grows, as in Word).
+            let cells = selected_cells(s);
+            let laid = laid_row_heights(s);
+            let mut picked: (Vec<usize>, f32) = (Vec::new(), 0.0);
+            let out = with_table(s, |t| {
+                let mut rows: Vec<usize> = cells.iter().map(|&(r, _)| r).filter(|&r| r < t.rows.len()).collect();
+                rows.sort_unstable();
+                rows.dedup();
+                if rows.len() < 2 {
+                    rows = (0..t.rows.len()).collect();
                 }
-            })
+                let now = |r: usize| {
+                    let set = t.rows.get(r).and_then(|row| row.props.height);
+                    laid.get(&r).copied().filter(|h| h.is_finite() && *h > 0.0).or(set).unwrap_or(18.0)
+                };
+                let total: f32 = rows.iter().map(|&r| now(r)).sum();
+                let h = (total / rows.len().max(1) as f32).clamp(1.0, 1584.0);
+                set_row_heights(t, &rows, h);
+                picked = (rows, h);
+            })?;
+            // A laid-out row is a little taller than its height (its borders): take that back so
+            // the table ends up exactly as tall as before. Rows whose text keeps them taller
+            // don't count.
+            let (rows, h) = picked;
+            s.touch();
+            let after = laid_row_heights(s);
+            let extra: Vec<f32> = rows.iter().filter_map(|r| after.get(r)).map(|a| a - h).filter(|e| (0.0..3.0).contains(e)).collect();
+            if extra.is_empty() {
+                return Ok(out);
+            }
+            let e = extra.iter().sum::<f32>() / extra.len() as f32;
+            let h2 = (h - e).clamp(1.0, 1584.0);
+            with_table(s, |t| set_row_heights(t, &rows, h2))
         })),
         t(CommandSpec::new("table.columnWidth", "Table Column Width", "Table Layout › Cell Size", |s, v| {
             let w = p::req_f32(v, "width")?.clamp(6.0, 1584.0);
@@ -321,6 +361,21 @@ fn set_column_widths(t: &mut Table, cells: &[(usize, usize)], w: f32) {
     }
 }
 
+/// The grid columns the `cells` (row, cell) pairs cover, merged cells counting every column
+/// they span; sorted, without repeats.
+fn selected_grid_cols(t: &Table, cells: &[(usize, usize)]) -> Vec<usize> {
+    let mut cols = Vec::new();
+    for &(r, c) in cells {
+        let Some(cell) = t.rows.get(r).and_then(|row| row.cells.get(c)) else { continue };
+        let g = t.grid_col(r, c);
+        let end = g.saturating_add(cell.span().max(1)).min(t.grid.len());
+        cols.extend(g..end);
+    }
+    cols.sort_unstable();
+    cols.dedup();
+    cols
+}
+
 /// Every grid column's width, `None` making it automatic ([`Table::auto_columns`]): its single
 /// cells lose their preferred width and it keeps its grid width as its share until the table is
 /// laid out. A table with automatic columns and no width of its own takes the window's.
@@ -393,6 +448,7 @@ fn properties(s: &mut Session, v: &Value) -> CmdResult {
         "cellMargins",
         "background",
         "borders",
+        "continuedCaptionSuffix",
     ];
     if !keys.iter().any(|k| v.get(*k).is_some()) {
         let t = s.doc.table(s.sel.focus.story, &tp).cloned().unwrap_or_default();
@@ -468,6 +524,8 @@ fn properties(s: &mut Session, v: &Value) -> CmdResult {
         }
     }
     let rtl = p::bool(v, "rtl");
+    let continued_caption_suffix: Option<Option<String>> =
+        v.get("continuedCaptionSuffix").map(|x| x.as_str().map(str::trim).filter(|s| !s.is_empty()).map(str::to_string));
     let background = v.get("background");
     if background.is_some_and(|value| !value.is_object()) {
         return Err(CmdError::Params("background must be an object".into()));
@@ -519,6 +577,10 @@ fn properties(s: &mut Session, v: &Value) -> CmdResult {
         }
         if let Some(on) = rtl {
             t.props.bidi_visual = on;
+        }
+        if let Some(cs) = &continued_caption_suffix {
+            t.props.continued_caption_disabled = cs.is_none();
+            t.props.continued_caption_suffix = cs.clone();
         }
         if let Some(i) = indent {
             t.props.indent = Some(i);
@@ -605,9 +667,46 @@ fn cell(s: &Session) -> Result<(Path, usize, usize), CmdError> {
     s.sel.focus.path.cell().ok_or_else(|| CmdError::Disabled("the cursor isn't in a table".into()))
 }
 
-fn with_table(s: &mut Session, f: impl Fn(&mut Table)) -> CmdResult {
+/// How tall each row of the caret's table is laid out now, by row index. A row's height is its
+/// shortest cell (a vertically merged cell spans several rows); a cell split over pages counts
+/// all its pieces.
+fn laid_row_heights(s: &mut Session) -> std::collections::HashMap<usize, f32> {
+    let mut rows = std::collections::HashMap::new();
+    let Ok((tp, _, _)) = cell(s) else { return rows };
+    let story = s.sel.focus.story;
+    let layout = s.layout();
+    let mut cells: std::collections::HashMap<(usize, usize), f32> = std::collections::HashMap::new();
+    for it in layout.pages.iter().flat_map(|pg| pg.items.iter()) {
+        if let wordcraft_layout::Placed::Cell { rect, covered: false, table, row, cell, story: st, .. } = it
+            && *table == tp
+            && *st == story
+        {
+            *cells.entry((*row, *cell)).or_insert(0.0) += rect.h;
+        }
+    }
+    for ((r, _), h) in cells {
+        let e = rows.entry(r).or_insert(h);
+        *e = e.min(h);
+    }
+    rows
+}
+
+/// Give `rows` the height `h` (at least; an exact row stays exact).
+fn set_row_heights(t: &mut Table, rows: &[usize], h: f32) {
+    for &r in rows {
+        if let Some(row) = t.rows.get_mut(r) {
+            row.props.height = Some(h);
+            if row.props.height_rule == HeightRule::Auto {
+                row.props.height_rule = HeightRule::AtLeast;
+            }
+        }
+    }
+}
+
+fn with_table(s: &mut Session, f: impl FnMut(&mut Table)) -> CmdResult {
     let (tp, _, _) = cell(s)?;
     let t = s.doc.table_mut(s.sel.focus.story, &tp)?;
+    let mut f = f;
     f(t);
     touch_cells(s, &tp)?;
     sel_result(s)
@@ -649,6 +748,15 @@ fn with_cells(s: &mut Session, f: impl Fn(&mut wordcraft_doc::Cell)) -> CmdResul
     }
     touch_cells(s, &tp)?;
     sel_result(s)
+}
+
+/// The shading of the selected cells; `None` when they have none or differ.
+pub fn shading(s: &Session) -> Option<Rgb> {
+    let (tp, _, _) = cell(s).ok()?;
+    let t = s.doc.table(s.sel.focus.story, &tp)?;
+    let mut all = selected_cells(s).into_iter().filter_map(|(r, c)| Some(t.rows.get(r)?.cells.get(c)?.props.shading));
+    let first = all.next()?;
+    all.all(|c| c == first).then_some(first)?
 }
 
 /// Table Layout › Text Direction: turn the selected cells' text. Without a value it cycles the
@@ -938,7 +1046,7 @@ fn fill_cells(
         let Some((a, b)) = text_spans(s, story, &[pre]).into_iter().next() else { continue };
         s.column = None;
         s.sel = Selection { anchor: a, focus: b };
-        super::paste::insert(s, wordcraft_doc::edit::Fragment { blocks, parts: frag.parts.clone() })?;
+        super::paste::insert(s, wordcraft_doc::edit::Fragment { blocks, parts: frag.parts.clone(), comments: frag.comments.clone() })?;
         last = Some(s.sel.focus.clone());
     }
     s.column = None;

@@ -66,6 +66,23 @@ class EditorInputView(context: Context) : View(context) {
         private set
     var suppressSoftKeyboard: Boolean = false
         private set
+    var thaiDigitsMode: Boolean = false
+
+    private fun normalizeInputText(raw: CharSequence?): String {
+        val clean = (raw?.toString() ?: "").replace("\r", "")
+        if (!thaiDigitsMode || clean.isEmpty()) return clean
+        var changed = false
+        val sb = StringBuilder(clean.length)
+        for (ch in clean) {
+            if (ch in '0'..'9') {
+                sb.append(('๐'.code + (ch - '0')).toChar())
+                changed = true
+            } else {
+                sb.append(ch)
+            }
+        }
+        return if (changed) sb.toString() else clean
+    }
 
     private val editableBuffer = SpannableStringBuilder()
     private var initializedEditable: Boolean = false
@@ -400,7 +417,7 @@ class EditorInputView(context: Context) : View(context) {
 
             override fun setComposingText(text: CharSequence?, newCursorPosition: Int): Boolean {
                 if (closed || readOnly) return true
-                val clean = (text?.toString() ?: "").replace("\r", "")
+                val clean = normalizeInputText(text)
                 val ok = super.setComposingText(clean, newCursorPosition)
                 if (batchDepth == 0) {
                     flushEditableDiffToHost()
@@ -410,7 +427,7 @@ class EditorInputView(context: Context) : View(context) {
 
             override fun commitText(text: CharSequence?, newCursorPosition: Int): Boolean {
                 if (closed || readOnly) return true
-                val clean = (text?.toString() ?: "").replace("\r", "")
+                val clean = normalizeInputText(text)
                 val ok = super.commitText(clean, newCursorPosition)
                 if (batchDepth == 0) {
                     flushEditableDiffToHost()
@@ -543,7 +560,7 @@ class EditorInputView(context: Context) : View(context) {
 
     private fun insertStringIntoEditable(str: String) {
         if (readOnly || str.isEmpty()) return
-        val clean = str.replace("\r", "")
+        val clean = normalizeInputText(str)
         if (clean.isEmpty()) return
         BaseInputConnection.removeComposingSpans(editableBuffer)
         val len = editableBuffer.length

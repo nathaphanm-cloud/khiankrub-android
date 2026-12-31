@@ -8,7 +8,7 @@ use wordcraft_doc::Rgb;
 use wordcraft_doc::wordart::{ART_STYLES, DRAWN_WARPS, TextFill, TextWarp, art_style};
 
 use crate::WordApp;
-use crate::ribbon::mi;
+use crate::ribbon::{mi, mi_picture, submenu_picture};
 use crate::theme::{Tokens, semibold};
 use crate::widgets::color_grid;
 
@@ -92,9 +92,15 @@ pub fn style_gallery(ui: &mut Ui, app: &mut WordApp, cmd: &str) {
 /// Text Fill: automatic (the text's colour), a colour, no fill (hollow), or a gradient of
 /// theme colours.
 pub fn fill_menu(ui: &mut Ui, app: &mut WordApp, theme: &[Rgb]) {
-    mi(ui, app, "Automatic", "format.textEffects", json!({"fill": null}));
-    mi(ui, app, "No Fill", "format.textEffects", json!({"fill": "none"}));
-    if let Some(hex) = color_grid(ui, theme) {
+    use krub_icons::swatch;
+    crate::colors::plain_item(ui, app, "Automatic", "format.textEffects", json!({"fill": null}));
+    crate::colors::plain_item(ui, app, "No Fill", "format.textEffects", json!({"fill": "none"}));
+    let now = current_effects(app).and_then(|fx| fx.fill);
+    let plain = match now {
+        Some(TextFill::Solid { color, .. }) => Some(color),
+        _ => None,
+    };
+    if let Some(hex) = color_grid(ui, theme, plain) {
         let _ = app.run("format.textEffects", json!({"fill": hex}));
         ui.close();
     }
@@ -102,16 +108,14 @@ pub fn fill_menu(ui: &mut Ui, app: &mut WordApp, theme: &[Rgb]) {
     let slot = |i: usize| theme.get(i).copied().unwrap_or(Rgb::BLACK);
     ui.horizontal(|ui| {
         for (a, b) in [(slot(4), slot(7)), (slot(5), slot(8)), (slot(1), slot(4)), (slot(2), slot(9))] {
-            let clicked = cell(ui, 40.0, 18.0, "Text Fill", |p, r| {
-                let n = 12;
-                for k in 0..n {
-                    let f = k as f32 / (n - 1) as f32;
-                    let mix = |x: u8, y: u8| (x as f32 + (y as f32 - x as f32) * f) as u8;
-                    let c = Color32::from_rgb(mix(a.0, b.0), mix(a.1, b.1), mix(a.2, b.2));
-                    let y0 = r.min.y + r.height() * k as f32 / n as f32;
-                    p.rect_filled(Rect::from_min_max(pos2(r.min.x, y0), pos2(r.max.x, y0 + r.height() / n as f32 + 0.5)), 0.0, c);
-                }
-            });
+            // From the first colour at the top to the second at the bottom.
+            let mix = |x: u8, y: u8, f: f32| (x as f32 + (y as f32 - x as f32) * f) as u8;
+            let at = |f: f32| Color32::from_rgb(mix(a.0, b.0, f), mix(a.1, b.1, f), mix(a.2, b.2, f));
+            let on = matches!(&now, Some(TextFill::Gradient { stops, .. }) if stops.iter().map(|s| s.color).eq([a, b]));
+            let clicked = swatch::drawn_button(ui, swatch::LARGE_CELL, crate::tl!("Text Fill"), on, |ui, r| {
+                swatch::shaded(ui, r, |v| at((v.y + 1.0) / 2.0));
+            })
+            .clicked();
             if clicked {
                 let _ = app.run("format.textEffects", json!({"fill": {"gradient": [a.hex(), b.hex()], "angle": 90}}));
                 ui.close();
@@ -122,10 +126,10 @@ pub fn fill_menu(ui: &mut Ui, app: &mut WordApp, theme: &[Rgb]) {
 
 /// Text Outline: automatic (none set), no outline, a colour, a weight.
 pub fn outline_menu(ui: &mut Ui, app: &mut WordApp, theme: &[Rgb], current: Option<(Rgb, f32)>) {
-    mi(ui, app, "Automatic", "format.textEffects", json!({"outline": null}));
-    mi(ui, app, "No Outline", "format.textEffects", json!({"outline": "none"}));
+    crate::colors::plain_item(ui, app, "Automatic", "format.textEffects", json!({"outline": null}));
+    crate::colors::plain_item(ui, app, "No Outline", "format.textEffects", json!({"outline": "none"}));
     let width = current.map_or(0.75, |c| c.1);
-    if let Some(hex) = color_grid(ui, theme) {
+    if let Some(hex) = color_grid(ui, theme, current.map(|c| c.0)) {
         let _ = app.run("format.textEffects", json!({"outline": {"color": hex, "width": width}}));
         ui.close();
     }
@@ -158,14 +162,15 @@ fn paint_warp(p: &egui::Painter, r: Rect, preset: &str, c: Color32) {
 
 /// Text Effects: Shadow, Glow and Reflection (and Transform, for a shape's text).
 pub fn effects_menu(ui: &mut Ui, app: &mut WordApp, theme: &[Rgb], transform: bool) {
-    ui.menu_button(crate::tl!("Shadow"), |ui| {
-        mi(ui, app, "No Shadow", "format.textEffects", json!({"shadow": null}));
+    submenu_picture(ui, "pm_fx_shadow", "Shadow", |ui| {
+        mi_picture(ui, app, "No Shadow", "pm_shadow_none", "format.textEffects", json!({"shadow": null}));
         ui.separator();
         for (id, label) in wordcraft_doc::effects::SHADOW_PRESETS {
-            mi(ui, app, label, "format.textEffects", json!({"shadow": id}));
+            let pic = krub_icons::picture_menus::shadow_name(id).unwrap_or("pm_shadow_bottom_right");
+            mi_picture(ui, app, label, pic, "format.textEffects", json!({"shadow": id}));
         }
     });
-    ui.menu_button(crate::tl!("Glow"), |ui| {
+    submenu_picture(ui, "pm_fx_glow", "Glow", |ui| {
         mi(ui, app, "No Glow", "format.textEffects", json!({"glow": null}));
         ui.separator();
         for size in [3.0, 5.0, 8.0, 11.0] {
@@ -173,13 +178,14 @@ pub fn effects_menu(ui: &mut Ui, app: &mut WordApp, theme: &[Rgb], transform: bo
         }
         ui.separator();
         ui.menu_button(crate::tl!("Glow Colors"), |ui| {
-            if let Some(hex) = color_grid(ui, theme) {
+            let now = current_effects(app).and_then(|fx| fx.glow).map(|g| g.color);
+            if let Some(hex) = color_grid(ui, theme, now) {
                 let _ = app.run("format.textEffects", json!({"glow": {"color": hex, "size": 5.0}}));
                 ui.close();
             }
         });
     });
-    ui.menu_button(crate::tl!("Reflection"), |ui| {
+    submenu_picture(ui, "pm_fx_reflection", "Reflection", |ui| {
         mi(ui, app, "No Reflection", "format.textEffects", json!({"reflection": null}));
         ui.separator();
         for size in [25.0, 50.0, 90.0] {
@@ -187,7 +193,7 @@ pub fn effects_menu(ui: &mut Ui, app: &mut WordApp, theme: &[Rgb], transform: bo
         }
     });
     if transform {
-        ui.menu_button(crate::tl!("Transform"), |ui| transform_menu(ui, app));
+        submenu_picture(ui, "pm_fx_transform", "Transform", |ui| transform_menu(ui, app));
     }
 }
 
@@ -207,6 +213,16 @@ pub fn transform_menu(ui: &mut Ui, app: &mut WordApp) {
             }
         }
     });
+}
+
+/// The text effects of the selected shape's text or of the selected text (`None`: none, or mixed).
+fn current_effects(app: &WordApp) -> Option<wordcraft_doc::wordart::TextEffects> {
+    let s = &app.session;
+    if let Some((_, wordcraft_doc::InlineObject::Shape { story: Some(id), .. })) = wordcraft_engine::cmd::objects::object_selection(s) {
+        let start = s.doc.start_of(wordcraft_doc::StoryRef::Part(*id));
+        return s.doc.para_at(&start)?.props_at(0).text_effects.as_deref().cloned();
+    }
+    wordcraft_engine::cmd::format::text_effects(s)
 }
 
 /// The selected shape's text outline (colour, width), for the Weight menu.

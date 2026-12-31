@@ -759,6 +759,8 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_khiankrub_ffi_checksum_method_documentsession_find_text(
     ): Int
+    external fun uniffi_khiankrub_ffi_checksum_method_documentsession_find_text_advanced(
+    ): Int
     external fun uniffi_khiankrub_ffi_checksum_method_documentsession_finish_composing(
     ): Int
     external fun uniffi_khiankrub_ffi_checksum_method_documentsession_get_input_context(
@@ -771,6 +773,8 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_khiankrub_ffi_checksum_method_documentsession_insert_picture_bytes(
     ): Int
+    external fun uniffi_khiankrub_ffi_checksum_method_documentsession_insert_text_from_file_bytes(
+    ): Int
     external fun uniffi_khiankrub_ffi_checksum_method_documentsession_new_paragraph(
     ): Int
     external fun uniffi_khiankrub_ffi_checksum_method_documentsession_refresh_word_count(
@@ -782,6 +786,8 @@ internal object IntegrityCheckingUniffiLib {
     external fun uniffi_khiankrub_ffi_checksum_method_documentsession_render_page_diff(
     ): Int
     external fun uniffi_khiankrub_ffi_checksum_method_documentsession_replace_all(
+    ): Int
+    external fun uniffi_khiankrub_ffi_checksum_method_documentsession_replace_all_advanced(
     ): Int
     external fun uniffi_khiankrub_ffi_checksum_method_documentsession_resize_selected_object(
     ): Int
@@ -798,6 +804,8 @@ internal object IntegrityCheckingUniffiLib {
     external fun uniffi_khiankrub_ffi_checksum_method_documentsession_set_composing_text(
     ): Int
     external fun uniffi_khiankrub_ffi_checksum_method_documentsession_tap_at(
+    ): Int
+    external fun uniffi_khiankrub_ffi_checksum_constructor_documentsession_new_from_template(
     ): Int
     external fun uniffi_khiankrub_ffi_checksum_constructor_documentsession_new_thai_blank(
     ): Int
@@ -828,6 +836,8 @@ internal object UniffiLib {
     ): Long
     external fun uniffi_khiankrub_ffi_fn_free_documentsession(`handle`: Long,uniffi_out_err: Pointer, 
     ): Unit
+    external fun uniffi_khiankrub_ffi_fn_constructor_documentsession_new_from_template(`templateId`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): Long
     external fun uniffi_khiankrub_ffi_fn_constructor_documentsession_new_thai_blank(uniffi_out_err: Pointer, 
     ): Long
     external fun uniffi_khiankrub_ffi_fn_constructor_documentsession_open_bytes(`fileName`: RustBuffer.ByValue,`bytes`: RustBuffer.ByValue,`password`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
@@ -854,6 +864,8 @@ internal object UniffiLib {
     ): RustBuffer.ByValue
     external fun uniffi_khiankrub_ffi_fn_method_documentsession_find_text(`ptr`: Long,`query`: RustBuffer.ByValue,`forward`: Byte,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
+    external fun uniffi_khiankrub_ffi_fn_method_documentsession_find_text_advanced(`ptr`: Long,`query`: RustBuffer.ByValue,`forward`: Byte,`wholeWord`: Byte,`matchCase`: Byte,`exceptWords`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
     external fun uniffi_khiankrub_ffi_fn_method_documentsession_finish_composing(`ptr`: Long,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
     external fun uniffi_khiankrub_ffi_fn_method_documentsession_get_input_context(`ptr`: Long,`maxChars`: Int,uniffi_out_err: Pointer, 
@@ -866,6 +878,8 @@ internal object UniffiLib {
     ): RustBuffer.ByValue
     external fun uniffi_khiankrub_ffi_fn_method_documentsession_insert_picture_bytes(`ptr`: Long,`bytes`: RustBuffer.ByValue,`widthPt`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
+    external fun uniffi_khiankrub_ffi_fn_method_documentsession_insert_text_from_file_bytes(`ptr`: Long,`fileName`: RustBuffer.ByValue,`bytes`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
     external fun uniffi_khiankrub_ffi_fn_method_documentsession_new_paragraph(`ptr`: Long,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
     external fun uniffi_khiankrub_ffi_fn_method_documentsession_refresh_word_count(`ptr`: Long,uniffi_out_err: Pointer, 
@@ -877,6 +891,8 @@ internal object UniffiLib {
     external fun uniffi_khiankrub_ffi_fn_method_documentsession_render_page_diff(`ptr`: Long,`pageIndex`: Int,`scale`: Float,`darkPage`: Byte,`baseRev`: Long,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
     external fun uniffi_khiankrub_ffi_fn_method_documentsession_replace_all(`ptr`: Long,`query`: RustBuffer.ByValue,`replacement`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): Int
+    external fun uniffi_khiankrub_ffi_fn_method_documentsession_replace_all_advanced(`ptr`: Long,`query`: RustBuffer.ByValue,`replacement`: RustBuffer.ByValue,`wholeWord`: Byte,`matchCase`: Byte,`exceptWords`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): Int
     external fun uniffi_khiankrub_ffi_fn_method_documentsession_resize_selected_object(`ptr`: Long,`widthPt`: Float,`heightPt`: Float,`xPt`: RustBuffer.ByValue,`yPt`: RustBuffer.ByValue,`pageIndex`: RustBuffer.ByValue,`lockAspect`: Byte,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
@@ -1056,6 +1072,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_khiankrub_ffi_checksum_method_documentsession_find_text() and 0xFFFF) != 20779) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if ((lib.uniffi_khiankrub_ffi_checksum_method_documentsession_find_text_advanced() and 0xFFFF) != 49354) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if ((lib.uniffi_khiankrub_ffi_checksum_method_documentsession_finish_composing() and 0xFFFF) != 21862) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
@@ -1074,6 +1093,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_khiankrub_ffi_checksum_method_documentsession_insert_picture_bytes() and 0xFFFF) != 42181) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if ((lib.uniffi_khiankrub_ffi_checksum_method_documentsession_insert_text_from_file_bytes() and 0xFFFF) != 12355) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if ((lib.uniffi_khiankrub_ffi_checksum_method_documentsession_new_paragraph() and 0xFFFF) != 42133) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
@@ -1090,6 +1112,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_khiankrub_ffi_checksum_method_documentsession_replace_all() and 0xFFFF) != 19735) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_khiankrub_ffi_checksum_method_documentsession_replace_all_advanced() and 0xFFFF) != 53940) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_khiankrub_ffi_checksum_method_documentsession_resize_selected_object() and 0xFFFF) != 32538) {
@@ -1114,6 +1139,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_khiankrub_ffi_checksum_method_documentsession_tap_at() and 0xFFFF) != 46470) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_khiankrub_ffi_checksum_constructor_documentsession_new_from_template() and 0xFFFF) != 57474) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_khiankrub_ffi_checksum_constructor_documentsession_new_thai_blank() and 0xFFFF) != 9057) {
@@ -1598,6 +1626,8 @@ public interface DocumentSessionInterface {
     
     fun `findText`(`query`: kotlin.String, `forward`: kotlin.Boolean): SearchResult
     
+    fun `findTextAdvanced`(`query`: kotlin.String, `forward`: kotlin.Boolean, `wholeWord`: kotlin.Boolean, `matchCase`: kotlin.Boolean, `exceptWords`: kotlin.String): SearchResult
+    
     fun `finishComposing`(): EditorState
     
     fun `getInputContext`(`maxChars`: kotlin.UInt): InputContext
@@ -1609,6 +1639,8 @@ public interface DocumentSessionInterface {
     fun `getState`(): EditorState
     
     fun `insertPictureBytes`(`bytes`: kotlin.ByteArray, `widthPt`: kotlin.Float?): EditorState
+    
+    fun `insertTextFromFileBytes`(`fileName`: kotlin.String, `bytes`: kotlin.ByteArray): EditorState
     
     fun `newParagraph`(): EditorState
     
@@ -1627,6 +1659,8 @@ public interface DocumentSessionInterface {
     fun `renderPageDiff`(`pageIndex`: kotlin.UInt, `scale`: kotlin.Float, `darkPage`: kotlin.Boolean, `baseRev`: kotlin.ULong): RenderedDiff
     
     fun `replaceAll`(`query`: kotlin.String, `replacement`: kotlin.String): kotlin.UInt
+    
+    fun `replaceAllAdvanced`(`query`: kotlin.String, `replacement`: kotlin.String, `wholeWord`: kotlin.Boolean, `matchCase`: kotlin.Boolean, `exceptWords`: kotlin.String): kotlin.UInt
     
     /**
      * Resizes (and optionally moves, when floating) the currently selected picture, shape, or chart.
@@ -1943,6 +1977,25 @@ open class DocumentSession: Disposable, AutoCloseable, DocumentSessionInterface
     
 
     
+    @Throws(KhianKrubException::class)override fun `findTextAdvanced`(`query`: kotlin.String, `forward`: kotlin.Boolean, `wholeWord`: kotlin.Boolean, `matchCase`: kotlin.Boolean, `exceptWords`: kotlin.String): SearchResult {
+            return FfiConverterTypeSearchResult.lift(
+    callWithHandle {
+    uniffiRustCallWithError(KhianKrubException) { _status ->
+    UniffiLib.uniffi_khiankrub_ffi_fn_method_documentsession_find_text_advanced(
+        it,
+        
+        FfiConverterString.lower(`query`),
+        FfiConverterBoolean.lower(`forward`),
+        FfiConverterBoolean.lower(`wholeWord`),
+        FfiConverterBoolean.lower(`matchCase`),
+        FfiConverterString.lower(`exceptWords`),_status)
+}
+    }
+    )
+    }
+    
+
+    
     @Throws(KhianKrubException::class)override fun `finishComposing`(): EditorState {
             return FfiConverterTypeEditorState.lift(
     callWithHandle {
@@ -2023,6 +2076,22 @@ open class DocumentSession: Disposable, AutoCloseable, DocumentSessionInterface
         
         FfiConverterByteArray.lower(`bytes`),
         FfiConverterOptionalFloat.lower(`widthPt`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    @Throws(KhianKrubException::class)override fun `insertTextFromFileBytes`(`fileName`: kotlin.String, `bytes`: kotlin.ByteArray): EditorState {
+            return FfiConverterTypeEditorState.lift(
+    callWithHandle {
+    uniffiRustCallWithError(KhianKrubException) { _status ->
+    UniffiLib.uniffi_khiankrub_ffi_fn_method_documentsession_insert_text_from_file_bytes(
+        it,
+        
+        FfiConverterString.lower(`fileName`),
+        FfiConverterByteArray.lower(`bytes`),_status)
 }
     }
     )
@@ -2127,6 +2196,25 @@ open class DocumentSession: Disposable, AutoCloseable, DocumentSessionInterface
         
         FfiConverterString.lower(`query`),
         FfiConverterString.lower(`replacement`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    @Throws(KhianKrubException::class)override fun `replaceAllAdvanced`(`query`: kotlin.String, `replacement`: kotlin.String, `wholeWord`: kotlin.Boolean, `matchCase`: kotlin.Boolean, `exceptWords`: kotlin.String): kotlin.UInt {
+            return FfiConverterUInt.lift(
+    callWithHandle {
+    uniffiRustCallWithError(KhianKrubException) { _status ->
+    UniffiLib.uniffi_khiankrub_ffi_fn_method_documentsession_replace_all_advanced(
+        it,
+        
+        FfiConverterString.lower(`query`),
+        FfiConverterString.lower(`replacement`),
+        FfiConverterBoolean.lower(`wholeWord`),
+        FfiConverterBoolean.lower(`matchCase`),
+        FfiConverterString.lower(`exceptWords`),_status)
 }
     }
     )
@@ -2277,6 +2365,18 @@ open class DocumentSession: Disposable, AutoCloseable, DocumentSessionInterface
 
     
     companion object {
+         fun `newFromTemplate`(`templateId`: kotlin.String): DocumentSession {
+            return FfiConverterTypeDocumentSession.lift(
+    uniffiRustCall() { _status ->
+    UniffiLib.uniffi_khiankrub_ffi_fn_constructor_documentsession_new_from_template(
+    
+        
+        FfiConverterString.lower(`templateId`),_status)
+}
+    )
+    }
+    
+
          fun `newThaiBlank`(): DocumentSession {
             return FfiConverterTypeDocumentSession.lift(
     uniffiRustCall() { _status ->
@@ -2358,6 +2458,8 @@ data class EditorState (
     var `hasClipboard`: kotlin.Boolean
     , 
     var `clipboardHasObject`: kotlin.Boolean
+    , 
+    var `isPasswordProtected`: kotlin.Boolean
     , 
     var `fontName`: kotlin.String?
     , 
@@ -2444,6 +2546,7 @@ public object FfiConverterTypeEditorState: FfiConverterRustBuffer<EditorState> {
             FfiConverterString.read(buf),
             FfiConverterBoolean.read(buf),
             FfiConverterBoolean.read(buf),
+            FfiConverterBoolean.read(buf),
             FfiConverterOptionalString.read(buf),
             FfiConverterOptionalString.read(buf),
             FfiConverterOptionalFloat.read(buf),
@@ -2489,6 +2592,7 @@ public object FfiConverterTypeEditorState: FfiConverterRustBuffer<EditorState> {
             FfiConverterString.allocationSize(value.`selectedText`) +
             FfiConverterBoolean.allocationSize(value.`hasClipboard`) +
             FfiConverterBoolean.allocationSize(value.`clipboardHasObject`) +
+            FfiConverterBoolean.allocationSize(value.`isPasswordProtected`) +
             FfiConverterOptionalString.allocationSize(value.`fontName`) +
             FfiConverterOptionalString.allocationSize(value.`fontShownAs`) +
             FfiConverterOptionalFloat.allocationSize(value.`fontSize`) +
@@ -2533,6 +2637,7 @@ public object FfiConverterTypeEditorState: FfiConverterRustBuffer<EditorState> {
             FfiConverterString.write(value.`selectedText`, buf)
             FfiConverterBoolean.write(value.`hasClipboard`, buf)
             FfiConverterBoolean.write(value.`clipboardHasObject`, buf)
+            FfiConverterBoolean.write(value.`isPasswordProtected`, buf)
             FfiConverterOptionalString.write(value.`fontName`, buf)
             FfiConverterOptionalString.write(value.`fontShownAs`, buf)
             FfiConverterOptionalFloat.write(value.`fontSize`, buf)

@@ -10,6 +10,8 @@ use crate::widgets::SteadyUi;
 use std::collections::BTreeSet;
 
 use egui::{Sense, Ui, vec2};
+use krub_icons::dialog_window::{self, Fit, Head};
+use krub_icons::file_windows::Look;
 use serde::Serialize;
 use serde_json::{Value, json};
 
@@ -33,6 +35,14 @@ pub struct FindExtra {
     pub more: bool,
     /// Special ▾ inserts into Replace with (it last had the focus), not Find what.
     pub to_replace: bool,
+    /// Exception words (REPLEX.1): matches inside them are skipped.
+    pub except: Vec<String>,
+    /// The exception word being typed.
+    pub except_input: String,
+    /// Words of the document that contain Find what, for the query, Match case and document
+    /// revision they were read for.
+    #[serde(skip)]
+    pub suggest: Option<(String, bool, u64, Vec<(String, usize)>)>,
 }
 
 /// The tabs of the Find and Replace dialog (#712).
@@ -285,8 +295,22 @@ pub enum Dialog {
     Zoom {
         percent: f32,
     },
+    /// Design › Watermark › Custom Watermark…: a picture watermark (`use_picture`: the picture
+    /// newly picked, `picture`, or the document's own when `has_picture`; its scale, `""` for Auto,
+    /// and washout) or a text one: the text, its font, size (`""` is Auto), colour (hex), whether
+    /// it is semitransparent, and diagonal or horizontal.
     Watermark {
+        use_picture: bool,
+        picture: Option<Value>,
+        picture_name: String,
+        has_picture: bool,
+        scale: String,
+        washout: bool,
         text: String,
+        font: String,
+        size: String,
+        color: String,
+        semitransparent: bool,
         diagonal: bool,
     },
     /// Home › Font › Phonetic Guide: ruby text over the selected text (`format.phonetic`).
@@ -350,6 +374,11 @@ pub enum Dialog {
     /// Caption, Index, Mark Index Entry, Table of Contents, Source Manager and Create / Edit
     /// Source ([`crate::dialogs_refs`], #402).
     Refs(Box<crate::dialogs_refs::RefsDialog>),
+    /// Insert › QR Code (QR.1): the shared form; its preview texture stays out of the state.
+    QrCode {
+        #[serde(skip)]
+        form: Box<krub_icons::qr_dialog::QrForm>,
+    },
     /// Insert › Icons: the icon library, searchable and filtered by category (empty for all).
     Icons {
         query: String,
@@ -474,6 +503,10 @@ pub enum Dialog {
         #[serde(skip)]
         basis: Box<TableForm>,
     },
+    /// Table Layout › Alignment › Cell Margins: default cell margins for the current table.
+    CellMargins {
+        margins: [f32; 4],
+    },
     /// Opening a password-protected document (#55): the password, then `file.open` with
     /// `params` again. The password is never serialised or printed.
     Password {
@@ -560,6 +593,8 @@ pub struct TableForm {
     pub indent: f32,
     /// Table direction: right to left (`w:bidiVisual`).
     pub rtl: bool,
+    pub continued_caption: bool,
+    pub continued_suffix: String,
     pub row_height_on: bool,
     pub row_height: f32,
     pub row_exact: bool,
@@ -630,6 +665,8 @@ impl TableForm {
             .into(),
             indent: fin(t.props.indent.unwrap_or(0.0)) / k,
             rtl: t.props.bidi_visual,
+            continued_caption: !t.props.continued_caption_disabled,
+            continued_suffix: t.props.continued_caption_suffix.clone().unwrap_or_else(|| "(ต่อ)".into()),
             row_height_on: row.height.is_some() && row.height_rule != HeightRule::Auto,
             row_height: fin(row.height.unwrap_or(18.0)) / k,
             row_exact: row.height_rule == HeightRule::Exact,
@@ -721,6 +758,12 @@ impl TableForm {
         if self.rtl != basis.rtl {
             v.insert("rtl".into(), json!(self.rtl));
         }
+        if self.continued_caption != basis.continued_caption
+            || (self.continued_caption && self.continued_suffix.trim() != basis.continued_suffix.trim())
+        {
+            let s = if self.continued_caption { self.continued_suffix.trim() } else { "" };
+            v.insert("continuedCaptionSuffix".into(), if s.is_empty() { Value::Null } else { json!(s) });
+        }
         if self.row_height_on != basis.row_height_on
             || (self.row_height_on && (moved(self.row_height, basis.row_height) || self.row_exact != basis.row_exact))
         {
@@ -780,6 +823,15 @@ pub fn rule_params(d: &Dialog) -> Option<Value> {
 
 /// The fields a new recipient list starts with.
 pub const NEW_LIST_FIELDS: [&str; 5] = ["First Name", "Last Name", "Address", "City", "Postal Code"];
+/// The same in a Thai interface (MAILMERGE.1): Thai field names, which Address Block and
+/// Greeting Line also understand.
+pub const NEW_LIST_FIELDS_TH: [&str; 5] = ["คำนำหน้า", "ชื่อ", "นามสกุล", "ที่อยู่", "รหัสไปรษณีย์"];
+
+/// The fields a new recipient list starts with, in the interface's language.
+pub fn new_list_fields() -> Vec<String> {
+    let fields = if crate::i18n::current().code() == "th" { NEW_LIST_FIELDS_TH } else { NEW_LIST_FIELDS };
+    fields.iter().map(|f| f.to_string()).collect()
+}
 
 /// A typed recipient list ready for `mailings.recipients`: field names trimmed, blank rows
 /// dropped. An error says what to fix.
@@ -876,20 +928,11 @@ pub(crate) fn color_field(ui: &mut Ui, theme: &[wordcraft_doc::Rgb], value: &mut
         let id = ui.id().with("colorField");
         crate::colors::take_field(ui.ctx(), id, value);
         let c = wordcraft_doc::Rgb::parse(value);
-        let (r, _) = ui.allocate_exact_size(vec2(16.0, 16.0), Sense::hover());
-        let t = Tokens::get(ui.ctx());
-        match c {
-            Some(c) => {
-                ui.painter().rect_filled(r, 2.0, crate::theme::c32(c));
-            }
-            None => {
-                ui.painter().line_segment([r.left_bottom(), r.right_top()], egui::Stroke::new(1.0, t.text_dim));
-            }
-        }
-        ui.painter().rect_stroke(r, 2.0, egui::Stroke::new(1.0, t.border_strong), egui::StrokeKind::Inside);
+        krub_icons::swatch::chip(ui, c.map(crate::theme::c32));
         let label = if c.is_some() { value.clone() } else { tl!(none_label).to_string() };
         ui.menu_button(label, |ui| {
-            if ui.button(tl!(none_label)).clicked() {
+            let own = (none_label == "Automatic").then(|| Tokens::get(ui.ctx()).text);
+            if krub_icons::swatch::row(ui, own, tl!(none_label), c.is_none()).clicked() {
                 *value = none_value.to_string();
                 ui.close();
             }
@@ -926,6 +969,7 @@ impl Dialog {
             Dialog::Insert(d) => d.name(),
             Dialog::Refs(d) => d.name(),
             Dialog::Icons { .. } => "icons",
+            Dialog::QrCode { .. } => "qrCode",
             Dialog::PasteSpecial { .. } => "pasteSpecial",
             Dialog::About { .. } => "about",
             Dialog::SaveChanges { .. } => "saveChanges",
@@ -945,6 +989,7 @@ impl Dialog {
             Dialog::MatchFields { .. } => "matchFields",
             Dialog::CheckErrors { .. } => "checkErrors",
             Dialog::TableProperties { .. } => "tableProperties",
+            Dialog::CellMargins { .. } => "cellMargins",
             Dialog::Password { .. } => "password",
             Dialog::EncryptPassword { .. } => "encryptPassword",
             Dialog::DefineList { .. } => "defineList",
@@ -1050,6 +1095,9 @@ impl Dialog {
                         || app.session.find.ignore_punct
                         || app.session.find.ignore_space,
                     to_replace: false,
+                    except: app.session.find.except.clone(),
+                    except_input: String::new(),
+                    suggest: None,
                 },
                 tab: match name {
                     "replace" => FindTab::Replace,
@@ -1099,7 +1147,35 @@ impl Dialog {
             "bookmark" => Dialog::Bookmark { name: bookmark_at_caret(&app.session), by_location: false, hidden: false, deleted: false },
             "wordCount" => Dialog::WordCount { stats: app.session.run("review.wordCount", &json!({})).unwrap_or_default() },
             "zoom" => Dialog::Zoom { percent: (app.session.view.zoom * 100.0).round() },
-            "watermark" => Dialog::Watermark { text: "CONFIDENTIAL".into(), diagonal: true },
+            "watermark" => {
+                // The document's watermark, or a Thai one in the standard Thai font.
+                let mut wm = app.session.doc.settings.watermark.clone().unwrap_or_else(|| wordcraft_doc::Watermark {
+                    text: wordcraft_engine::cmd::design::THAI_WATERMARKS[0].into(),
+                    font: wordcraft_doc::styles::THAI_FONT.into(),
+                    ..Default::default()
+                });
+                let pic = wm.picture.take();
+                if pic.is_some() && wm.text == wordcraft_doc::Watermark::default().text {
+                    wm.text = wordcraft_engine::cmd::design::THAI_WATERMARKS[0].into();
+                    wm.font = wordcraft_doc::styles::THAI_FONT.into();
+                }
+                app.watermark_picked = None;
+                app.watermark_picture_pending = false;
+                Dialog::Watermark {
+                    use_picture: pic.is_some(),
+                    picture: None,
+                    picture_name: String::new(),
+                    has_picture: pic.is_some(),
+                    scale: pic.as_ref().and_then(|p| p.scale).map(|k| fmt_size((k * 100.0).round())).unwrap_or_default(),
+                    washout: pic.as_ref().is_none_or(|p| p.washout),
+                    text: wm.text,
+                    font: wm.font,
+                    size: wm.size.map(fmt_size).unwrap_or_default(),
+                    color: wm.color.hex(),
+                    semitransparent: wm.semitransparent,
+                    diagonal: wm.diagonal,
+                }
+            }
             "phonetic" => {
                 let v = wordcraft_engine::cmd::phonetic::state(&app.session);
                 let f = |k: &str| v.get(k).and_then(Value::as_f64).unwrap_or(0.0) as f32;
@@ -1117,10 +1193,15 @@ impl Dialog {
             "manageStyles" => Dialog::ManageStyles { alphabetical: false, selected: s("style") },
             "newTableStyle" | "modifyTableStyle" => crate::dialogs_table_style::open(app, name)?,
             "commands" => Dialog::Commands { query: String::new(), swallow: true },
+            "qrCode" => crate::qr::open(app),
             "icons" => Dialog::Icons { query: String::new(), category: String::new(), selected: String::new() },
             "tableProperties" => {
                 let form = Box::new(TableForm::read(app)?);
                 Dialog::TableProperties { basis: form.clone(), form }
+            }
+            "cellMargins" => {
+                let form = TableForm::read(app)?;
+                Dialog::CellMargins { margins: form.margins }
             }
             "enclose" => {
                 // The selection's text and its enclosure, if it has one.
@@ -1149,7 +1230,7 @@ impl Dialog {
                         filter: RecipientFilter::from_session(m),
                     }
                 } else {
-                    let fields: Vec<String> = NEW_LIST_FIELDS.iter().map(|f| f.to_string()).collect();
+                    let fields = new_list_fields();
                     let rows = vec![vec![String::new(); fields.len()]];
                     Dialog::RecipientList { fields, rows, message: String::new(), filter: RecipientFilter::default() }
                 }
@@ -1237,36 +1318,41 @@ pub fn table_grid_picker(ui: &mut Ui, app: &mut WordApp) {
     } else {
         tl!("Insert Table").to_string()
     });
-    let mut new_hover = (0, 0);
-    let mut clicked = None;
-    // Squares close together, as in Word (a Grid widened each column to its minimum width).
-    egui::Grid::new("tgp").spacing(vec2(3.0, 3.0)).min_col_width(0.0).min_row_height(0.0).show(ui, |ui| {
-        for r in 1..=8 {
-            for c in 1..=10 {
-                let (rect, resp) = ui.allocate_exact_size(vec2(17.0, 17.0), Sense::click());
-                let on = r <= hover.0 && c <= hover.1;
-                ui.painter().rect(
-                    rect,
-                    1.0,
-                    if on { t.checked } else { t.input },
-                    egui::Stroke::new(1.0, if on { t.accent } else { t.border_strong }),
-                    egui::StrokeKind::Inside,
-                );
-                if resp.hovered() {
-                    new_hover = (r, c);
-                }
-                if resp.clicked() {
-                    clicked = Some((r, c));
-                }
-            }
-            ui.end_row();
+    // One area for the whole grid, the square under the pointer worked out from its position (as
+    // PhutKrub does): with a widget per square, the pointer in the gap between two squares hovered
+    // none, so the highlight and the label went out and back on every move (Chanon, 2026-12-06).
+    const ROWS: usize = 8;
+    const COLS: usize = 10;
+    const SQUARE: f32 = 17.0;
+    const STEP: f32 = SQUARE + 3.0;
+    let size = vec2(COLS as f32 * STEP - 3.0, ROWS as f32 * STEP - 3.0);
+    let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
+    let hover = resp.hover_pos().map_or((0, 0), |p| grid_picker_cell(p - rect.min, STEP, ROWS, COLS));
+    for r in 0..ROWS {
+        for c in 0..COLS {
+            let sq = egui::Rect::from_min_size(rect.min + vec2(c as f32 * STEP, r as f32 * STEP), vec2(SQUARE, SQUARE));
+            let on = r < hover.0 && c < hover.1;
+            ui.painter().rect(
+                sq,
+                1.0,
+                if on { t.checked } else { t.input },
+                egui::Stroke::new(1.0, if on { t.accent } else { t.border_strong }),
+                egui::StrokeKind::Inside,
+            );
         }
-    });
-    ui.data_mut(|d| d.insert_temp(id, new_hover));
-    if let Some((r, c)) = clicked {
-        let _ = app.run("insert.table", json!({"rows": r, "cols": c}));
+    }
+    ui.data_mut(|d| d.insert_temp(id, hover));
+    if resp.clicked() && hover.0 > 0 {
+        let _ = app.run("insert.table", json!({"rows": hover.0, "cols": hover.1}));
         ui.close();
     }
+}
+
+/// The (rows, columns) the table picker's square at `at` (from the grid's top-left, `step` apart)
+/// picks: a point in the gap after a square still counts as that square.
+fn grid_picker_cell(at: egui::Vec2, step: f32, rows: usize, cols: usize) -> (usize, usize) {
+    let n = |v: f32, max: usize| ((v.max(0.0) / step).floor() as usize + 1).min(max);
+    (n(at.y, rows), n(at.x, cols))
 }
 
 /// The open dialog, as (window id, frames it has been centred for).
@@ -1319,7 +1405,22 @@ impl krub_icons::about::Host for AboutHost {
 
 /// One frame of the shared About dialog; `true` once it closed. `tab` is its open tab
 /// (About, Contributors, AI models, Licences).
-fn about(ctx: &egui::Context, tab: &mut u8) -> bool {
+fn about(ctx: &egui::Context, look: &Look, tab: &mut u8) -> bool {
+    let mut i = usize::from(*tab);
+    let closed = krub_icons::about::show(ctx, look, &about_info(ctx), &mut i, &|s: &str| tl!(s).to_string(), &mut AboutHost);
+    *tab = u8::try_from(i).unwrap_or(0);
+    closed
+}
+
+/// The same content on the About page of the File panel.
+pub(crate) fn about_page(ui: &mut Ui, tab: &mut u8) {
+    let mut i = usize::from(*tab);
+    let info = about_info(ui.ctx());
+    krub_icons::about::page(ui, &info, &mut i, &|s: &str| tl!(s).to_string(), &mut AboutHost);
+    *tab = u8::try_from(i).unwrap_or(0);
+}
+
+fn about_info(ctx: &egui::Context) -> krub_icons::about::Info<'static> {
     let t = crate::theme::Tokens::get(ctx);
     let build = option_env!("WORDCRAFT_BUILD_SHA").map(|s| s.get(..8).unwrap_or(s));
     let (source_label, source_url) = if cfg!(target_arch = "wasm32") {
@@ -1327,7 +1428,7 @@ fn about(ctx: &egui::Context, tab: &mut u8) -> bool {
     } else {
         (tl!("KrubOffice on GitHub"), "https://github.com/chanonss/kruboffice-desktop")
     };
-    let info = krub_icons::about::Info {
+    krub_icons::about::Info {
         name: tl!("KhianKrub").to_string(),
         english: "KhianKrub",
         logo: krub_icons::logo::App::KhianKrub,
@@ -1340,11 +1441,8 @@ fn about(ctx: &egui::Context, tab: &mut u8) -> bool {
         source_label: source_label.to_string(),
         source_url,
         credits: vec![(tl!("Contributed patches").to_string(), "KhianKrub Plus".to_string())],
-    };
-    let mut i = usize::from(*tab);
-    let closed = krub_icons::about::show(ctx, &info, &mut i, &|s: &str| tl!(s).to_string(), &mut AboutHost);
-    *tab = u8::try_from(i).unwrap_or(0);
-    closed
+        font_credit: crate::theme::USES_UI_FONT.then(|| (tl!(crate::theme::UI_FONT_CREDIT).to_string(), crate::theme::UI_FONT_URL)),
+    }
 }
 
 pub fn show(app: &mut WordApp, ctx: &egui::Context) {
@@ -1356,7 +1454,7 @@ pub fn show(app: &mut WordApp, ctx: &egui::Context) {
     // About is the dialog shared by the three KrubOffice apps (owner, 2026-11-18), drawn by
     // `krub_icons::about` with its own frame, not this module's window.
     if let Dialog::About { tab } = &mut d {
-        if !about(ctx, tab) {
+        if !about(ctx, &look(app), tab) {
             app.dialog = Some(d);
         }
         return;
@@ -1387,6 +1485,7 @@ pub fn show(app: &mut WordApp, ctx: &egui::Context) {
         Dialog::Insert(d) => d.title(),
         Dialog::Refs(d) => d.title(),
         Dialog::Icons { .. } => "Icons",
+        Dialog::QrCode { .. } => crate::qr::TITLE,
         Dialog::PasteSpecial { .. } => "Paste Special",
         Dialog::About { .. } => "About KhianKrub",
         Dialog::SaveChanges { .. } => "KhianKrub",
@@ -1406,6 +1505,7 @@ pub fn show(app: &mut WordApp, ctx: &egui::Context) {
         Dialog::MatchFields { .. } => "Match Fields",
         Dialog::CheckErrors { .. } => "Check for Errors",
         Dialog::TableProperties { .. } => "Table Properties",
+        Dialog::CellMargins { .. } => "Cell Margins",
         Dialog::Password { .. } => "Password",
         Dialog::EncryptPassword { .. } => "Encrypt with Password",
         Dialog::DefineList { form } => {
@@ -1434,18 +1534,22 @@ pub fn show(app: &mut WordApp, ctx: &egui::Context) {
     // The SmartArt picker keeps its own buttons in view in short windows.
     let own_height = matches!(&d, Dialog::Insert(i) if matches!(**i, crate::dialogs_insert::InsertDialog::SmartArt(_)));
     let tall = !own_height && ctx.data(|d| d.get_temp::<bool>(tall_key)).unwrap_or(false);
-    // One dialog look for the three apps (owner, 2026-11-24, draft A): a grey body with a rim,
-    // sections on white cards, the buttons in a row of their own (`krub_icons::dialog`).
-    let frame = krub_icons::dialog::window_frame(&ctx.global_style());
-    let mut window = egui::Window::new(tl!(title)).id(id).collapsible(false).resizable(false).frame(frame);
-    if tall {
-        window = window.max_height(max_h).vscroll(true);
-    }
+    // The content's own height on the last frame: a scrolling window is no taller than it (egui's
+    // window scroll area doesn't shrink, so it filled the whole window's height, owner 2026-12-06).
+    let content_key = id.with("content height");
+    let content_h = ctx.data(|d| d.get_temp::<f32>(content_key));
+    // One dialog look for the KrubOffice apps: the glass sheet and header of File's windows (owner,
+    // 2026-12-24, `krub_icons::dialog_window`), sections on white cards, the buttons in a row of
+    // their own (owner, 2026-11-24, `krub_icons::dialog`).
+    let window = egui::Window::new(tl!(title)).id(id).collapsible(false).resizable(false);
+    let fit = if tall { Fit::Scroll(content_h.map_or(max_h, |h| (h.ceil() + krub_glass::HEADER_H).min(max_h))) } else { Fit::Content };
     // Dialogs drawn in sections; the others sit on one card.
     let sectioned = sectioned(&d);
     let width_key = id.with("content width");
     krub_icons::dialog::begin(ctx, ctx.data(|m| m.get_temp::<f32>(width_key)));
-    let shown = place_dialog(ctx, id, window).open(&mut open).show(ctx, |ui| {
+    let look = look(app);
+    let head = Head { title: tl!(title), close: tl!("Close window") };
+    let shown = dialog_window::show(ctx, place_dialog(ctx, id, window), id, &look, &head, fit, |ui| {
         krub_icons::dialog::rim(ui, |ui| {
             krub_icons::dialog::field_style(ui.style_mut());
             ui.set_min_width(340.0);
@@ -1462,13 +1566,23 @@ pub fn show(app: &mut WordApp, ctx: &egui::Context) {
             }
             let w = ui.min_rect().width();
             ui.ctx().data_mut(|m| m.insert_temp(width_key, w));
-        })
+        });
+        let h = ui.min_rect().height();
+        if content_h.is_none_or(|old| (old - h).abs() > 0.5) {
+            ui.ctx().data_mut(|m| m.insert_temp(content_key, h));
+            ui.ctx().request_repaint();
+        }
     });
-    if !tall && !own_height && shown.as_ref().is_some_and(|r| r.response.rect.height() > max_h) {
+    if !tall && !own_height && shown.as_ref().is_some_and(|r| r.rect.height() > max_h) {
         ctx.data_mut(|d| d.insert_temp(tall_key, true));
         ctx.request_repaint();
+    } else if tall && content_h.is_some_and(|h| h < max_h - 120.0) {
+        // The content got shorter (another page of the dialog, a bigger window): no scrolling.
+        ctx.data_mut(|d| d.insert_temp(tall_key, false));
+        ctx.request_repaint();
     }
-    if shown.is_some() {
+    if let Some(shown) = &shown {
+        open = !shown.closed;
         count_dialog_frame(ctx, id);
     }
     if !open && !close && back_to_bullet(app, &mut d) {
@@ -1480,7 +1594,16 @@ pub fn show(app: &mut WordApp, ctx: &egui::Context) {
         app.dialog = Some(d);
     } else {
         app.canvas.want_focus = true;
+        // However the QR dialog closed (its buttons, the close box, Escape), a logo picker still
+        // open must not hand its picture to it, nor into the text.
+        app.qr_logo_pending = false;
+        app.qr_logo_picked = None;
     }
+}
+
+/// How the dialogs and File's windows look in this frame.
+pub(crate) fn look(app: &WordApp) -> Look {
+    Look { glass: app.glass.clone(), opacity: app.ui.glass_opacity, animate: app.animations_on(), top: 110.0, title: crate::theme::semibold(17.0) }
 }
 
 /// The width of each of Page Setup's two columns of cards (points).
@@ -1732,6 +1855,66 @@ fn page_paper_group(ui: &mut Ui, paper: &mut (f32, f32), landscape: &mut bool, c
         }
         ui.end_row();
     });
+}
+
+/// The sizes Custom Watermark offers besides Auto, in points.
+const WATERMARK_SIZES: [f32; 14] = [36.0, 40.0, 44.0, 48.0, 54.0, 60.0, 66.0, 72.0, 80.0, 90.0, 96.0, 105.0, 120.0, 144.0];
+
+/// A size in points as typed: no decimals for a whole number.
+fn fmt_size(n: f32) -> String {
+    if n.fract() == 0.0 { format!("{n:.0}") } else { format!("{n}") }
+}
+
+/// Custom Watermark's preview: a small page of the document's size with the watermark drawn as
+/// the page draws it (sized by [`wordcraft_doc::Watermark::font_size`], turned along the page's
+/// diagonal), in the interface font when the chosen one isn't available to the preview.
+fn watermark_preview(
+    ui: &mut Ui,
+    wm: &wordcraft_doc::Watermark,
+    picture: Option<&wordcraft_doc::WatermarkPicture>,
+    page: &wordcraft_doc::SectionProps,
+) {
+    let (pw, ph) = (page.page_w.clamp(72.0, 4000.0), page.page_h.clamp(72.0, 4000.0));
+    let h = 170.0_f32;
+    let w = (h * pw / ph).clamp(60.0, 320.0);
+    let (rect, _) = ui.allocate_exact_size(vec2(w, h), Sense::hover());
+    let t = Tokens::get(ui.ctx());
+    let painter = ui.painter_at(rect);
+    painter.rect_filled(rect, 0.0, egui::Color32::WHITE);
+    painter.rect_stroke(rect, 0.0, egui::Stroke::new(1.0, t.border_strong), egui::StrokeKind::Inside);
+    let scale = w / pw;
+    if let Some(pic) = picture {
+        // The picture's box in the text area, grey as pale as the picture is drawn.
+        let (bw, bh) = ((pw - page.margin_left - page.margin_right).max(36.0), (ph - page.margin_top.abs() - page.margin_bottom.abs()).max(36.0));
+        let (iw, ih) = pic.size_in(bw, bh);
+        let centre = rect.min + vec2((page.margin_left + bw / 2.0) * scale, (page.margin_top.abs() + bh / 2.0) * scale);
+        let r = egui::Rect::from_center_size(centre, vec2(iw * scale, ih * scale));
+        let grey = egui::Color32::from_gray(120).gamma_multiply(pic.alpha());
+        painter.rect_filled(r, 2.0, grey);
+        painter.text(r.center(), egui::Align2::CENTER_CENTER, tl!("Picture"), egui::FontId::proportional(11.0), egui::Color32::WHITE);
+        return;
+    }
+    let text: String = wm.text.chars().take(200).collect();
+    if text.trim().is_empty() {
+        return;
+    }
+    // The text's width at 1 px gives its width in ems; the page is drawn `scale` px per point.
+    let probe = 20.0;
+    let g = painter.layout_no_wrap(text.clone(), egui::FontId::proportional(probe), egui::Color32::BLACK);
+    let em_w = g.size().x / probe;
+    if !em_w.is_finite() || em_w <= 0.0 {
+        return;
+    }
+    let size_px = (wm.font_size(em_w, pw, ph) * scale).clamp(2.0, 400.0);
+    let c = crate::theme::c32(wm.color).gamma_multiply(wm.alpha());
+    let galley = painter.layout_no_wrap(text, egui::FontId::proportional(size_px), c);
+    let angle = if wm.diagonal { -(ph / pw).atan() } else { 0.0 };
+    let half = galley.size() / 2.0;
+    let (sn, cs) = angle.sin_cos();
+    // Turned about its top-left corner: place that corner so the text's centre is the page's.
+    let off = vec2(half.x * cs - half.y * sn, half.x * sn + half.y * cs);
+    let pos = rect.center() - off;
+    painter.add(egui::epaint::TextShape::new(pos, galley, c).with_angle(angle));
 }
 
 pub(crate) fn buttons(ui: &mut Ui, ok: &str) -> (bool, bool) {
@@ -1998,6 +2181,96 @@ fn body(app: &mut WordApp, ui: &mut Ui, d: &mut Dialog) -> bool {
                     extra.to_replace = false;
                 }
             });
+            // Exception words (REPLEX.1): Thai has no spaces between words, so replacing ข้า would
+            // also change ข้าพเจ้า and ข้าว. Matches inside these words are skipped.
+            let mut enter_in_except = false;
+            let title =
+                if replace_mode { tl!("Don't replace inside these words (exceptions)") } else { tl!("Don't find inside these words (exceptions)") };
+            krub_icons::dialog::section(ui, title, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    let mut remove = None;
+                    for (k, w) in extra.except.iter().enumerate() {
+                        let chip = egui::Button::new(format!("{w}  ×"))
+                            .small()
+                            .corner_radius(10.0)
+                            .fill(ui.visuals().selection.bg_fill.gamma_multiply(0.35));
+                        if ui.add(chip).on_hover_text(tl!("Remove")).clicked() {
+                            remove = Some(k);
+                        }
+                    }
+                    if let Some(k) = remove {
+                        extra.except.remove(k);
+                    }
+                    let r = ui.add(
+                        egui::TextEdit::singleline(&mut extra.except_input)
+                            .id(egui::Id::new("find_except"))
+                            .hint_text(tl!("Type a word and press Enter…"))
+                            .desired_width(180.0),
+                    );
+                    let entered = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                    // A pasted list (commas, spaces, new lines) goes in at once.
+                    let pasted = extra.except_input.contains([',', ';', '\n']);
+                    if entered || pasted {
+                        enter_in_except = entered;
+                        for w in krub_thai_find::parse_list(&extra.except_input) {
+                            if !extra.except.contains(&w) && extra.except.len() < krub_thai_find::MAX_EXCEPT {
+                                extra.except.push(w);
+                            }
+                        }
+                        extra.except_input.clear();
+                        if entered {
+                            r.request_focus();
+                        }
+                    }
+                });
+                if !extra.except.is_empty() && !query.is_empty() {
+                    let hint = crate::i18n::fmt(tl!("Matches of “{text}” inside these words are skipped."), &[("text", query.as_str())]);
+                    ui.label(egui::RichText::new(hint).small().weak());
+                }
+                // The words of the document that contain Find what, to add with one click.
+                if replace_mode && !query.trim().is_empty() && !*regex && !extra.wildcards {
+                    let rev = app.session.rev();
+                    let stale = extra.suggest.as_ref().is_none_or(|(q, c, r, _)| q != query || c != match_case || *r != rev);
+                    if stale {
+                        let list = app
+                            .run("edit.findContainingWords", json!({"text": query, "matchCase": *match_case, "limit": 6}))
+                            .ok()
+                            .and_then(|v| v["words"].as_array().cloned())
+                            .unwrap_or_default()
+                            .iter()
+                            .filter_map(|w| Some((w["word"].as_str()?.to_string(), w["count"].as_u64().unwrap_or(0) as usize)))
+                            .collect();
+                        extra.suggest = Some((query.clone(), *match_case, rev, list));
+                    }
+                    if let Some((_, _, _, list)) = &extra.suggest
+                        && !list.is_empty()
+                    {
+                        ui.add_space(4.0);
+                        let head = crate::i18n::fmt(tl!("Words in the document that contain “{text}”"), &[("text", query.as_str())]);
+                        ui.label(egui::RichText::new(head).small());
+                        let mut add = None;
+                        egui::Grid::new("find_except_suggest").num_columns(3).spacing([12.0, 2.0]).show(ui, |ui| {
+                            for (w, n) in list {
+                                ui.label(w.as_str());
+                                ui.label(egui::RichText::new(crate::i18n::fmt(tl!("{count} places"), &[("count", &n.to_string())])).small().weak());
+                                if extra.except.contains(w) {
+                                    ui.label(
+                                        egui::RichText::new(format!("✓ {}", tl!("Excepted")))
+                                            .small()
+                                            .color(egui::Color32::from_rgb(0x2D, 0x7A, 0x3E)),
+                                    );
+                                } else if ui.small_button(format!("+ {}", tl!("Except"))).clicked() {
+                                    add = Some(w.clone());
+                                }
+                                ui.end_row();
+                            }
+                        });
+                        if let Some(w) = add {
+                            extra.except.push(w);
+                        }
+                    }
+                }
+            });
             krub_icons::dialog::section(ui, tl!("Search Options"), |ui| {
                 // Word greys out Match case and the word options with wildcards (they always match case).
                 let plain = !extra.wildcards;
@@ -2038,6 +2311,7 @@ fn body(app: &mut WordApp, ui: &mut Ui, d: &mut Dialog) -> bool {
                 "matchSuffix": extra.suffix,
                 "ignorePunct": extra.ignore_punct,
                 "ignoreSpace": extra.ignore_space,
+                "except": extra.except,
             });
             if !message.is_empty() {
                 ui.label(egui::RichText::new(message.as_str()).weak());
@@ -2060,7 +2334,7 @@ fn body(app: &mut WordApp, ui: &mut Ui, d: &mut Dialog) -> bool {
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     let next = ui.add(crate::widgets::primary_button(ui, tl!("Find Next")));
-                    if next.clicked() || ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                    if next.clicked() || (!enter_in_except && ui.input(|i| i.key_pressed(egui::Key::Enter))) {
                         // One step per click: `edit.find` would select a match itself, and the step after it skip one.
                         match app.run("edit.findNext", opts.clone()) {
                             Ok(r) => *message = format!("Match {} of {}", r["index"].as_u64().unwrap_or(0) + 1, r["count"]),
@@ -2076,7 +2350,16 @@ fn body(app: &mut WordApp, ui: &mut Ui, d: &mut Dialog) -> bool {
                         }
                         if ui.button(tl!("Replace All")).clicked() {
                             match app.run("edit.replaceAll", opts.clone()) {
-                                Ok(r) => *message = format!("All done. We made {} replacements.", r["replaced"]),
+                                Ok(r) if r["skipped"].as_u64().unwrap_or(0) > 0 => {
+                                    *message = crate::i18n::fmt(
+                                        tl!("All done. Replaced {count}, skipped {skipped} inside exception words."),
+                                        &[("count", &r["replaced"].to_string()), ("skipped", &r["skipped"].to_string())],
+                                    )
+                                }
+                                Ok(r) => {
+                                    *message =
+                                        crate::i18n::fmt(tl!("All done. We made {count} replacements."), &[("count", &r["replaced"].to_string())])
+                                }
                                 Err(e) => *message = e,
                             }
                         }
@@ -2112,6 +2395,36 @@ fn body(app: &mut WordApp, ui: &mut Ui, d: &mut Dialog) -> bool {
             if ok {
                 let params = if style == "none" { json!({"shape": null}) } else { json!({"shape": shape, "style": style, "text": text}) };
                 let _ = app.run("format.enclose", params);
+            }
+            ok || cancel
+        }
+        Dialog::CellMargins { margins } => {
+            let unit = crate::options::unit();
+            let max_margin = 144.0 / unit.pt_per_unit();
+            fn margin(v: &mut f32, max: f32, unit: wordcraft_geom::Unit) -> crate::numfield::NumField<'_> {
+                crate::numfield::NumField::new(v).speed(0.01).range(0.0..=max).measure(unit).max_decimals(2)
+            }
+            ui.label(egui::RichText::new(tl!("Default cell margins")).strong());
+            ui.add_space(4.0);
+            egui::Grid::new("cm_margins").num_columns(4).spacing(vec2(10.0, 6.0)).show(ui, |ui| {
+                let [top, left, bottom, right] = margins;
+                ui.label(tl!("Top:"));
+                ui.add(margin(top, max_margin, unit));
+                ui.label(tl!("Bottom:"));
+                ui.add(margin(bottom, max_margin, unit));
+                ui.end_row();
+                ui.label(tl!("Left:"));
+                ui.add(margin(left, max_margin, unit));
+                ui.label(tl!("Right:"));
+                ui.add(margin(right, max_margin, unit));
+                ui.end_row();
+            });
+            ui.add_space(6.0);
+            let (ok, cancel) = buttons(ui, tl!("OK"));
+            if ok {
+                let k = unit.pt_per_unit();
+                let [top, left, bottom, right] = margins.map(|m| m * k);
+                let _ = app.run("table.cellMargins", json!({"top": top, "left": left, "bottom": bottom, "right": right}));
             }
             ok || cancel
         }
@@ -2486,18 +2799,160 @@ fn body(app: &mut WordApp, ui: &mut Ui, d: &mut Dialog) -> bool {
             }
             ok || cancel
         }
-        Dialog::Watermark { text, diagonal } => {
-            ui.horizontal(|ui| {
-                ui.label(tl!("Text:"));
-                ui.text_edit_singleline(text);
+        Dialog::Watermark { use_picture, picture, picture_name, has_picture, scale, washout, text, font, size, color, semitransparent, diagonal } => {
+            let fams = app.previews.families();
+            let font_preview = app.previews.font_preview_fn();
+            // A picture picked through Select Picture… arrives here.
+            if let Some(v) = app.watermark_picked.take() {
+                *picture_name = v
+                    .get("path")
+                    .and_then(Value::as_str)
+                    .and_then(|p| std::path::Path::new(p).file_name())
+                    .map(|n| n.to_string_lossy().to_string())
+                    .unwrap_or_else(|| tl!("Picture chosen").to_string());
+                *picture = Some(v);
+                *use_picture = true;
+            }
+            ui.radio_value(use_picture, true, tl!("Picture watermark"));
+            ui.add_enabled_ui(*use_picture, |ui| {
+                ui.indent("watermark_picture", |ui| {
+                    egui::Grid::new("watermark_picture_grid").num_columns(2).spacing(vec2(10.0, 8.0)).show(ui, |ui| {
+                        ui.label("");
+                        ui.horizontal(|ui| {
+                            if ui.button(tl!("Select Picture…")).clicked() {
+                                app.watermark_picture_pending = true;
+                                app.pick_picture();
+                            }
+                            let shown = if !picture_name.is_empty() {
+                                picture_name.clone()
+                            } else if *has_picture {
+                                tl!("The document's picture").to_string()
+                            } else {
+                                tl!("No picture").to_string()
+                            };
+                            ui.label(egui::RichText::new(shown).weak());
+                        });
+                        ui.end_row();
+                        ui.label(tl!("Scale:"));
+                        ui.horizontal(|ui| {
+                            let auto = tl!("Auto").to_string();
+                            let shown_scale = if scale.is_empty() { auto.clone() } else { format!("{scale}%") };
+                            egui::ComboBox::from_id_salt("watermark_scale").selected_text(shown_scale).width(100.0).show_ui(ui, |ui| {
+                                ui.steady_value(scale, String::new(), &auto);
+                                for n in [50.0, 100.0, 150.0, 200.0, 500.0] {
+                                    ui.steady_value(scale, fmt_size(n), format!("{}%", fmt_size(n)));
+                                }
+                            });
+                            ui.checkbox(washout, tl!("Washout"));
+                        });
+                        ui.end_row();
+                    });
+                });
             });
-            ui.horizontal(|ui| {
-                ui.radio_value(diagonal, true, tl!("Diagonal"));
-                ui.radio_value(diagonal, false, tl!("Horizontal"));
+            ui.radio_value(use_picture, false, tl!("Text watermark"));
+            let text_mode = !*use_picture;
+            ui.add_enabled_ui(text_mode, |ui| {
+                ui.indent("watermark_text", |ui| {
+                    egui::Grid::new("watermark_grid").num_columns(2).spacing(vec2(10.0, 8.0)).show(ui, |ui| {
+                        ui.label(tl!("Text:"));
+                        ui.horizontal(|ui| {
+                            ui.add(egui::TextEdit::singleline(text).desired_width(190.0));
+                            ui.menu_button("▾", |ui| {
+                                let presets = wordcraft_engine::cmd::design::THAI_WATERMARKS
+                                    .iter()
+                                    .chain(wordcraft_engine::cmd::design::ENGLISH_WATERMARKS.iter());
+                                for (i, w) in presets.enumerate() {
+                                    if i == wordcraft_engine::cmd::design::THAI_WATERMARKS.len() {
+                                        ui.separator();
+                                    }
+                                    if ui.button(*w).clicked() {
+                                        *text = (*w).to_string();
+                                        ui.close();
+                                    }
+                                }
+                            });
+                        });
+                        ui.end_row();
+                        ui.label(tl!("Font:"));
+                        let shown = app.previews.font_shown(font);
+                        if let Some(pick) = crate::widgets::font_combo(ui, "watermark_font", 210.0, &shown, &fams, Some(&*font_preview))
+                            && pick != crate::widgets::ADD_FONT
+                            && pick != crate::widgets::LOAD_SYSTEM_FONTS
+                        {
+                            *font = app.previews.font_stored(&pick);
+                        }
+                        ui.end_row();
+                        ui.label(tl!("Size:"));
+                        let auto = tl!("Auto").to_string();
+                        let shown_size = if size.is_empty() { auto.clone() } else { size.clone() };
+                        egui::ComboBox::from_id_salt("watermark_size").selected_text(shown_size).width(100.0).show_ui(ui, |ui| {
+                            ui.steady_value(size, String::new(), &auto);
+                            for n in WATERMARK_SIZES {
+                                ui.steady_value(size, fmt_size(n), fmt_size(n));
+                            }
+                        });
+                        ui.end_row();
+                        ui.label(tl!("Color:"));
+                        color_field(ui, &app.session.doc.settings.theme_colors, color, "Automatic", "C0C0C0");
+                        ui.end_row();
+                        ui.label("");
+                        ui.checkbox(semitransparent, tl!("Semitransparent"));
+                        ui.end_row();
+                        ui.label(tl!("Layout:"));
+                        ui.horizontal(|ui| {
+                            ui.radio_value(diagonal, true, tl!("Diagonal"));
+                            ui.radio_value(diagonal, false, tl!("Horizontal"));
+                        });
+                        ui.end_row();
+                    });
+                });
             });
+            ui.add_space(6.0);
+            ui.label(tl!("Preview"));
+            let wm = wordcraft_doc::Watermark {
+                text: text.clone(),
+                font: font.clone(),
+                color: wordcraft_doc::Rgb::parse(color).unwrap_or(wordcraft_doc::Watermark::default().color),
+                diagonal: *diagonal,
+                semitransparent: *semitransparent,
+                size: size.trim().parse::<f32>().ok().filter(|n| n.is_finite() && *n > 0.0),
+                picture: None,
+            };
+            let scale_k = scale.trim().parse::<f32>().ok().filter(|n| n.is_finite() && *n > 0.0).map(|n| n / 100.0);
+            let shown_pic = app.session.doc.settings.watermark.as_ref().and_then(|w| w.picture.clone());
+            let preview_pic = (*use_picture).then(|| match (&picture, shown_pic) {
+                // A newly picked picture isn't decoded here: its box shows at the text area's size.
+                (Some(_), _) | (None, None) => {
+                    wordcraft_doc::WatermarkPicture { w: 4.0, h: 3.0, scale: None, washout: *washout, ..Default::default() }
+                }
+                (None, Some(p)) => wordcraft_doc::WatermarkPicture { scale: scale_k, washout: *washout, ..p },
+            });
+            watermark_preview(ui, &wm, preview_pic.as_ref(), &app.session.doc.last_section);
+            let can_ok = !*use_picture || picture.is_some() || *has_picture;
             let (ok, cancel) = buttons(ui, tl!("OK"));
-            if ok {
-                let _ = app.run("design.watermark", json!({"text": text, "diagonal": *diagonal}));
+            let ok = ok && can_ok;
+            if ok && *use_picture {
+                let mut params = json!({"scale": scale_k.map_or(json!("auto"), |k| json!(k)), "washout": *washout});
+                if let Some(src) = picture.take() {
+                    params["picture"] = src;
+                }
+                if let Err(e) = app.run("design.watermark", params) {
+                    app.status(e);
+                }
+            } else if ok {
+                let size = match wm.size {
+                    Some(n) => json!(n),
+                    None => json!("auto"),
+                };
+                let _ = app.run(
+                    "design.watermark",
+                    json!({"text": text, "font": font, "size": size, "color": wm.color.hex(), "semitransparent": *semitransparent, "diagonal": *diagonal}),
+                );
+            }
+            if ok || cancel {
+                // A picker still open must not hand its picture to a closed dialog.
+                app.watermark_picture_pending = false;
+                app.watermark_picked = None;
             }
             ok || cancel
         }
@@ -2624,6 +3079,7 @@ fn body(app: &mut WordApp, ui: &mut Ui, d: &mut Dialog) -> bool {
             run.is_some() || find || ui.input(|i| i.key_pressed(egui::Key::Escape))
         }
         Dialog::Icons { query, category, selected } => icons_body(app, ui, query, category, selected),
+        Dialog::QrCode { form } => crate::qr::body(app, ui, form),
         Dialog::PasteSpecial { formats, choice, payload, note } => {
             ui.label(egui::RichText::new(tl!("Paste as:")).font(semibold(12.5)));
             if formats.is_empty() {
@@ -3073,46 +3529,63 @@ fn recipient_list(
     let can_remove = fields.len() > 1;
     let mut remove_row = None;
     let mut x_w = X_W;
-    egui::ScrollArea::horizontal().id_salt("recipients_h").max_width(720.0).show(ui, |ui| {
-        ui.vertical(|ui| {
-            ui.horizontal(|ui| {
-                ui.allocate_exact_size(vec2(NUM_W, ROW_H - 4.0), Sense::hover());
-                for (i, f) in fields.iter_mut().enumerate() {
-                    ui.add_sized([CELL_W, ROW_H - 4.0], egui::TextEdit::singleline(f).font(egui::TextStyle::Button).hint_text(tl!("Field name")));
-                    let x = ui.add_enabled(can_remove, egui::Button::new("×").small().min_size(vec2(X_W, X_W))).on_hover_text(tl!("Remove field"));
-                    x_w = x.rect.width();
-                    if x.clicked() {
-                        remove_field = Some(i);
+    // MAILMERGE.1: the sideways scroll bar always shows, so fields past the edge can be found.
+    let scroll_to_new = egui::Id::new("recipients_new_field");
+    let new_field = ui.data_mut(|d| d.remove_temp::<bool>(scroll_to_new)).unwrap_or(false);
+    let last_field = fields.len().saturating_sub(1);
+    egui::ScrollArea::horizontal()
+        .id_salt("recipients_h")
+        .max_width(720.0)
+        .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysVisible)
+        .show(ui, |ui| {
+            ui.vertical(|ui| {
+                ui.horizontal(|ui| {
+                    ui.allocate_exact_size(vec2(NUM_W, ROW_H - 4.0), Sense::hover());
+                    for (i, f) in fields.iter_mut().enumerate() {
+                        let name = ui.add_sized(
+                            [CELL_W, ROW_H - 4.0],
+                            egui::TextEdit::singleline(f).font(egui::TextStyle::Button).hint_text(tl!("Field name")),
+                        );
+                        // Add Field: the new field comes into view, ready to be named.
+                        if new_field && i == last_field {
+                            name.scroll_to_me(None);
+                            name.request_focus();
+                        }
+                        let x =
+                            ui.add_enabled(can_remove, egui::Button::new("×").small().min_size(vec2(X_W, X_W))).on_hover_text(tl!("Remove field"));
+                        x_w = x.rect.width();
+                        if x.clicked() {
+                            remove_field = Some(i);
+                        }
                     }
-                }
-            });
-            ui.separator();
-            egui::ScrollArea::vertical().id_salt("recipients_v").max_height(260.0).show_rows(ui, ROW_H, rows.len(), |ui, range| {
-                for r in range {
-                    let Some(row) = rows.get_mut(r) else { continue };
-                    ui.horizontal(|ui| {
-                        // The record's number in the merge, a dash when the filter leaves it out.
-                        let (num, kept) = match order.as_ref().map(|o| o.get(r).copied().flatten()) {
-                            None => ((r + 1).to_string(), true),
-                            Some(Some(k)) => (k.to_string(), true),
-                            Some(None) => ("–".to_string(), false),
-                        };
-                        let num = egui::RichText::new(num).weak();
-                        let (rect, _) = ui.allocate_exact_size(vec2(NUM_W, ROW_H - 4.0), Sense::hover());
-                        ui.put(rect, egui::Label::new(if kept { num } else { num.strikethrough() }));
-                        for c in row.iter_mut() {
-                            ui.add_sized([CELL_W, ROW_H - 4.0], egui::TextEdit::singleline(c));
-                            // Under the field's remove button.
-                            ui.allocate_exact_size(vec2(x_w, X_W), Sense::hover());
-                        }
-                        if ui.add(egui::Button::new("×").small().min_size(vec2(X_W, X_W))).on_hover_text(tl!("Remove recipient")).clicked() {
-                            remove_row = Some(r);
-                        }
-                    });
-                }
+                });
+                ui.separator();
+                egui::ScrollArea::vertical().id_salt("recipients_v").max_height(260.0).show_rows(ui, ROW_H, rows.len(), |ui, range| {
+                    for r in range {
+                        let Some(row) = rows.get_mut(r) else { continue };
+                        ui.horizontal(|ui| {
+                            // The record's number in the merge, a dash when the filter leaves it out.
+                            let (num, kept) = match order.as_ref().map(|o| o.get(r).copied().flatten()) {
+                                None => ((r + 1).to_string(), true),
+                                Some(Some(k)) => (k.to_string(), true),
+                                Some(None) => ("–".to_string(), false),
+                            };
+                            let num = egui::RichText::new(num).weak();
+                            let (rect, _) = ui.allocate_exact_size(vec2(NUM_W, ROW_H - 4.0), Sense::hover());
+                            ui.put(rect, egui::Label::new(if kept { num } else { num.strikethrough() }));
+                            for c in row.iter_mut() {
+                                ui.add_sized([CELL_W, ROW_H - 4.0], egui::TextEdit::singleline(c));
+                                // Under the field's remove button.
+                                ui.allocate_exact_size(vec2(x_w, X_W), Sense::hover());
+                            }
+                            if ui.add(egui::Button::new("×").small().min_size(vec2(X_W, X_W))).on_hover_text(tl!("Remove recipient")).clicked() {
+                                remove_row = Some(r);
+                            }
+                        });
+                    }
+                });
             });
         });
-    });
     if let Some(i) = remove_field.filter(|_| fields.len() > 1) {
         fields.remove(i);
         for r in rows.iter_mut() {
@@ -3129,6 +3602,7 @@ fn recipient_list(
             rows.push(vec![String::new(); fields.len()]);
         }
         if ui.button(tl!("Add Field")).clicked() {
+            ui.data_mut(|d| d.insert_temp(scroll_to_new, true));
             fields.push(String::new());
             for r in rows.iter_mut() {
                 r.push(String::new());
@@ -3310,6 +3784,33 @@ fn table_properties(app: &WordApp, ui: &mut Ui, f: &mut TableForm) {
                     });
                     ui.end_row();
                 });
+                ui.add_space(6.0);
+                heading(ui, "Continued table caption");
+                ui.checkbox(&mut f.continued_caption, tl!("Repeat caption on next page"));
+                if f.continued_caption {
+                    ui.indent("tp_cont_cap", |ui| {
+                        ui.horizontal(|ui| {
+                            ui.label(tl!("Suffix:"));
+                            let presets = ["(ต่อ)", "(Continue)"];
+                            let current = presets.iter().copied().find(|p| *p == f.continued_suffix.trim()).unwrap_or("Custom…");
+                            egui::ComboBox::from_id_salt("tp_cont_preset").selected_text(tl!(current)).width(100.0).show_ui(ui, |ui| {
+                                for p in presets {
+                                    if ui.selectable_label(f.continued_suffix.trim() == p, p).clicked() {
+                                        f.continued_suffix = p.to_string();
+                                    }
+                                }
+                            });
+                            ui.add(egui::TextEdit::singleline(&mut f.continued_suffix).desired_width(110.0));
+                        });
+                        ui.label(
+                            egui::RichText::new(tl!(
+                                "Note: Microsoft Word does not support automatic continued table captions. Opening and saving in Word will remove this feature."
+                            ))
+                            .small()
+                            .color(egui::Color32::from_rgb(180, 110, 20)),
+                        );
+                    });
+                }
             }
             if f.page == 3 {
                 // The engine keeps the margins within 2 inches (144 pt).
@@ -3317,7 +3818,8 @@ fn table_properties(app: &WordApp, ui: &mut Ui, f: &mut TableForm) {
                 fn margin(v: &mut f32, max: f32, unit: wordcraft_geom::Unit) -> crate::numfield::NumField<'_> {
                     crate::numfield::NumField::new(v).speed(0.01).range(0.0..=max).measure(unit).max_decimals(2)
                 }
-                heading(ui, "Default cell margins");
+                ui.label(egui::RichText::new(tl!("Default cell margins")).strong());
+                ui.add_space(4.0);
                 egui::Grid::new("tp_margins").num_columns(4).spacing(vec2(10.0, 6.0)).show(ui, |ui| {
                     let [top, left, bottom, right] = &mut f.margins;
                     ui.label(tl!("Top:"));
@@ -3499,7 +4001,16 @@ fn paragraph_dialog(rp: &wordcraft_doc::resolve::ResolvedPara, tab: u8) -> Dialo
         wordcraft_doc::props::LineSpacing::Multiple(m) => m,
         _ => 1.0,
     };
-    let (vl, vr) = rp.visual_indents();
+    let (mut vl, mut vr) = rp.visual_indents();
+    // As in Word, the start indent box shows where the first line of a hanging indent starts
+    // (`w:left` less `w:hanging`), so Left 0 with Hanging 2.25 cm keeps the first line at the
+    // margin and wraps the rest 2.25 cm in. `para_fields` adds it back.
+    let hang = (-rp.indent_first).max(0.0);
+    if rp.bidi {
+        vr -= hang;
+    } else {
+        vl -= hang;
+    }
     let unit = crate::options::unit().pt_per_unit();
     Dialog::Paragraph {
         rtl: rp.bidi,
@@ -3543,6 +4054,10 @@ fn para_fields(d: &Dialog) -> serde_json::Map<String, Value> {
     let unit = crate::options::unit().pt_per_unit();
     let [kinsoku, word_wrap, overflow, top_line, de, dn] = asian;
     let [mirror, contextual, no_numbers, no_hyphens] = opts;
+    // The start indent box shows the first line's start (see `paragraph_dialog`); the model's
+    // start indent is where the hanging lines start, the size of the hang further in.
+    let hang = (-*first).max(0.0);
+    let (left, right) = if *rtl { (*left, *right + hang) } else { (*left + hang, *right) };
     let fields = json!({
         "bidi": rtl, "align": align, "left": left * unit, "right": right * unit, "indentFirst": first * unit,
         "spaceBefore": before, "spaceAfter": after, "lineSpacing": {"rule": "multiple", "value": line},
@@ -4054,14 +4569,15 @@ fn goto_page(text: &str) -> Option<Value> {
 fn icons_body(app: &mut WordApp, ui: &mut Ui, query: &mut String, category: &mut String, selected: &mut String) -> bool {
     use wordcraft_render::icon_lib::{self, Category};
     let t = Tokens::get(ui.ctx());
-    ui.set_width(560.0);
+    let w = 800.0;
+    ui.set_min_width(w);
+    ui.set_max_width(w);
     // Typing goes to the search box (never to the document behind the dialog).
-    ui.add(egui::TextEdit::singleline(query).hint_text(tl!("Search icons")).desired_width(560.0)).request_focus();
+    ui.add(egui::TextEdit::singleline(query).hint_text(tl!("Search icons")).desired_width(w)).request_focus();
     ui.add_space(4.0);
-    ui.horizontal_wrapped(|ui| {
+    ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing = vec2(4.0, 4.0);
-        // Category names never wrap: they wrapped into the space left, one letter per line
-        // ("Technology" stood on end). The dialog widens to show them on one line.
+        // Keep every category tab on one steady row so selecting the last tab never wraps it.
         ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
         if ui.steady_label(category.is_empty(), tl!("All")).clicked() {
             category.clear();
@@ -4075,7 +4591,8 @@ fn icons_body(app: &mut WordApp, ui: &mut Ui, query: &mut String, category: &mut
     ui.add_space(4.0);
     let hits = icon_lib::search(query, Category::parse(category));
     let mut insert = false;
-    egui::ScrollArea::vertical().max_height(300.0).min_scrolled_height(300.0).auto_shrink([true, false]).show(ui, |ui| {
+    egui::ScrollArea::vertical().max_width(w).max_height(300.0).min_scrolled_height(300.0).auto_shrink([false, false]).show(ui, |ui| {
+        ui.set_width((w - 16.0).max(0.0));
         if hits.is_empty() {
             ui.label(egui::RichText::new(tl!("No icons match your search.")).color(t.text_dim));
         }
@@ -4188,6 +4705,20 @@ fn page_valign_value(v: wordcraft_doc::section::PageVAlign) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The Insert › Table picker counts a point in the gap between squares as the square before
+    /// it, so moving across the grid never drops the highlight (it blinked, Chanon 2026-12-06).
+    #[test]
+    fn table_picker_has_no_dead_gaps() {
+        let step = 20.0;
+        assert_eq!(grid_picker_cell(vec2(5.0, 5.0), step, 8, 10), (1, 1));
+        // In the 3-point gap right of square 1 and below row 2.
+        assert_eq!(grid_picker_cell(vec2(18.5, 38.5), step, 8, 10), (2, 1));
+        assert_eq!(grid_picker_cell(vec2(20.0, 40.0), step, 8, 10), (3, 2));
+        // The far corner stays inside the grid.
+        assert_eq!(grid_picker_cell(vec2(500.0, 500.0), step, 8, 10), (8, 10));
+        assert_eq!(grid_picker_cell(vec2(-3.0, -3.0), step, 8, 10), (1, 1));
+    }
     use wordcraft_doc::props::Align;
     use wordcraft_engine::Session;
 
@@ -4447,6 +4978,41 @@ mod tests {
         }
     }
 
+    /// As in Word, Left 0 with Hanging 2.25 cm keeps the first line at the margin and wraps the
+    /// rest 2.25 cm in (`w:left` 2.25 cm, `w:hanging` 2.25 cm); it was the other way round, the
+    /// first line out in the margin. The dialog shows it again as Left 0, Hanging 2.25 cm, and a
+    /// Word paragraph with `w:left` = `w:hanging` opens as Left 0. Right to left, the same on the right.
+    #[test]
+    fn paragraph_dialog_hanging_keeps_the_first_line_at_left() {
+        let unit = crate::options::unit().pt_per_unit();
+        for rtl in [false, true] {
+            let mut app = app_with("หมายเหตุ ข้อมูลในตาราง");
+            let _ = app.run(if rtl { "para.rtl" } else { "para.ltr" }, json!({}));
+            ok_edit(&mut app, |d| {
+                if let Dialog::Paragraph { left, right, first, .. } = d {
+                    (*left, *right, *first) = (0.0, 0.0, -2.25 * 28.3465 / unit);
+                }
+            });
+            let p = props(&app);
+            // The model keeps the start indent in `indent_left` either way.
+            let (start, end) = (p.indent_left, p.indent_right);
+            assert!((start.unwrap_or(0.0) - 63.78).abs() < 0.05, "rtl={rtl}: hanging lines 2.25 cm in, got {start:?}");
+            assert!(end.unwrap_or(0.0).abs() < 0.01, "rtl={rtl}: other side untouched, got {end:?}");
+            assert!((p.indent_first.unwrap_or(0.0) + 63.78).abs() < 0.05, "rtl={rtl}: first line hangs back to the margin");
+            let Some(Dialog::Paragraph { left, right, first, .. }) = Dialog::open("paragraph", &mut app) else { panic!() };
+            assert!(left.abs() < 0.001 && right.abs() < 0.001, "rtl={rtl}: shows Left/Right 0 again, got {left} {right}");
+            assert!((first * unit + 63.78).abs() < 0.05, "rtl={rtl}: and Hanging 2.25 cm");
+            let depth = app.session.undo_depth();
+            ok_unchanged(&mut app);
+            assert_eq!(app.session.undo_depth(), depth, "rtl={rtl}: an unchanged OK changes nothing");
+        }
+        // A list-style paragraph from Word: w:left 0.5", w:hanging 0.25" shows as Left 0.25".
+        let mut app = app_with("หนึ่ง");
+        let _ = app.run("para.set", json!({"props": {"indentLeft": 36.0, "indentFirst": -18.0}}));
+        let Some(Dialog::Paragraph { left, first, .. }) = Dialog::open("paragraph", &mut app) else { panic!() };
+        assert!((left * unit - 18.0).abs() < 0.01 && (first * unit + 18.0).abs() < 0.01, "Left 0.25\", Hanging 0.25\"");
+    }
+
     /// The Alignment list lists Thai Distribution, and choosing it with OK sets it on the paragraph.
     #[test]
     fn paragraph_dialog_alignment_offers_thai_distribution() {
@@ -4553,7 +5119,7 @@ mod tests {
         let Some(Dialog::Paragraph { rtl, align, left, right, .. }) = Dialog::open("paragraph", &mut app) else { panic!() };
         assert!(rtl);
         assert_eq!(align, "right", "a start-aligned right-to-left paragraph shows as right aligned");
-        assert_eq!((left, right), (0.0, 0.5), "the start indent is the right one");
+        assert_eq!((left, right), (0.0, 1.27), "the start indent is the right one (0.5\" in centimetres)");
     }
 
     #[test]
@@ -4602,12 +5168,12 @@ mod tests {
     #[test]
     fn paragraph_dialog_changes_direction() {
         let mut app = app_with("Hello");
-        // Right to left, aligned right on the page, 1" from the right edge.
+        // Right to left, aligned right on the page, 1" (2.54 cm) from the right edge.
         ok_edit(&mut app, |d| {
             if let Dialog::Paragraph { rtl, align, right, .. } = d {
                 *rtl = true;
                 *align = "right".into();
-                *right += 1.0;
+                *right += 2.54;
             }
         });
         let p = props(&app);
@@ -4891,8 +5457,11 @@ mod tests {
     fn page_setup_paper_widgets_work_together() {
         use egui::accesskit::Role;
         use egui_kittest::kittest::Queryable;
-        let ppu = crate::options::unit().pt_per_unit();
-        let mut h = app_harness(app_with("Page"));
+        // In inches (the user's choice; centimetres are the default since UNITS.1).
+        let ppu = wordcraft_geom::Unit::Inches.pt_per_unit();
+        let mut app = app_with("Page");
+        app.session.prefs.units = Some(wordcraft_geom::Unit::Inches);
+        let mut h = app_harness(app);
         h.state_mut().run("ui.dialog", json!({"name": "pageSetup"})).unwrap();
         h.run_steps(3);
         let state = |h: &egui_kittest::Harness<'_, WordApp>| match &h.state().dialog {

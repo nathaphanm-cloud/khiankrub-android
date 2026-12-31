@@ -1,17 +1,24 @@
 [workspace]
 resolver = "3"
 members = ["crates/*", "apps/*", "xtask"]
-exclude = ["vendor"]
+exclude = ["vendor", "krub-ui"]
 default-members = ["crates/*", "apps/wordcraft", "apps/wordcraft-cli", "xtask"]
 
 [workspace.package]
-version = "0.21.1"
+version = "0.27.1"
 edition = "2024"
 license = "MIT OR Apache-2.0"
 rust-version = "1.95"
 repository = "https://github.com/storytold/wordcraft"
 
 [workspace.dependencies]
+# UI code the three KrubOffice apps share.
+krub-chart-format = { path = "krub-ui/crates/krub-chart-format" }
+krub-glass = { path = "krub-ui/crates/krub-glass" }
+krub-icons = { path = "krub-ui/crates/krub-icons", features = ["egui-036"] }
+krub-mac-menu = { path = "krub-ui/crates/krub-mac-menu" }
+krub-open-files = { path = "krub-ui/crates/krub-open-files" }
+krub-qr = { path = "krub-ui/crates/krub-qr" }
 # internal
 wordcraft-geom = { path = "crates/geom" }
 wordcraft-doc = { path = "crates/doc" }
@@ -127,3 +134,9 @@ codegen-units = 1
 # Craft-libs 9f75d3d plus one fix not yet upstream: zero widths written in /W, so printers that
 # ignore /DW do not scatter Thai marks (vendor/krilla/README.craft.md).
 krilla = { path = "vendor/krilla" }
+# winit 0.30.13 with DPIFLICK.1: no flicker when the window is dragged between monitors with
+# different Scale settings on Windows 11 (vendor/winit/README.krub.md).
+winit = { path = "vendor/winit" }
+# epaint 0.36.2 with Thai Sara Am (1-to-many cluster decomposition) cursor alignment fix
+# (vendor/epaint/README.krub.md).
+epaint = { path = "vendor/epaint" }

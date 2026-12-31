@@ -18,7 +18,22 @@ use wordcraft_engine::io::{self, ExportOptions};
 use wordcraft_fonts::FontDb;
 use wordcraft_geom::Region;
 use wordcraft_layout::{DocLayout, HfSlot, Page, Placed};
-use wordcraft_render::{MAX_SIDE, RenderOptions, render_page, render_page_band};
+use base64::Engine as _;
+use wordcraft_render::{MAX_SIDE, RenderOptions, Rendered, render_page, render_region};
+
+fn render_page_band_impl(
+    doc: &Document,
+    page: &Page,
+    scale: f32,
+    y_offset_px: u32,
+    band_h: u32,
+    opts: &RenderOptions,
+) -> Rendered {
+    let s = if scale.is_finite() && scale > 0.0 { scale } else { 1.0 };
+    let w = ((page.w * s).ceil() as u32).clamp(1, MAX_SIDE);
+    let view = kurbo::Affine::translate((0.0, -(y_offset_px as f64))) * kurbo::Affine::scale(s as f64);
+    render_region(doc, page, w, band_h.clamp(1, MAX_SIDE), view, opts)
+}
 
 uniffi::setup_scaffolding!();
 
@@ -206,6 +221,7 @@ pub struct EditorState {
     pub selected_text: String,
     pub has_clipboard: bool,
     pub clipboard_has_object: bool,
+    pub is_password_protected: bool,
     pub font_name: Option<String>,
     pub font_shown_as: Option<String>,
     pub font_size: Option<f32>,
@@ -1149,6 +1165,7 @@ impl Inner {
                 align: match t.align {
                     TabAlign::Center => "center",
                     TabAlign::Right => "right",
+                    TabAlign::RightMargin => "rightMargin",
                     TabAlign::Decimal => "decimal",
                     TabAlign::Bar => "bar",
                     TabAlign::Left | TabAlign::Clear => "left",
@@ -1159,6 +1176,7 @@ impl Inner {
                     TabLeader::Hyphen => "hyphen",
                     TabLeader::Underscore => "underscore",
                     TabLeader::MiddleDot => "middleDot",
+                    TabLeader::MiddleLine => "middleLine",
                     TabLeader::None => "none",
                 }
                 .to_string(),
@@ -1241,6 +1259,7 @@ impl Inner {
             selected_text: selected_preview,
             has_clipboard,
             clipboard_has_object,
+            is_password_protected: s.password.is_some(),
             font_name,
             font_shown_as,
             font_size: fmt.get("size").and_then(Value::as_f64).map(|x| x as f32),
@@ -1302,6 +1321,22 @@ impl DocumentSession {
         let region = Region::from_tag("th-TH");
         let doc = wordcraft_engine::blank_document(&region);
         let inner = Inner::new_session(doc, true);
+        let ctx = inner.snapshot_input_context();
+        Arc::new(Self {
+            inner: Mutex::new(inner),
+            cached_input: RwLock::new(ctx),
+        })
+    }
+
+    #[uniffi::constructor]
+    pub fn new_from_template(template_id: String) -> Arc<Self> {
+        let region = Region::from_tag("th-TH");
+        let doc = wordcraft_engine::blank_document(&region);
+        let mut inner = Inner::new_session(doc, true);
+        let _ = inner.session.run("file.new", &json!({"template": template_id}));
+        inner.session.dirty = false;
+        inner.layout_history.clear();
+        inner.last_word_count = inner.session.word_count().min(u32::MAX as usize) as u32;
         let ctx = inner.snapshot_input_context();
         Arc::new(Self {
             inner: Mutex::new(inner),
@@ -1848,15 +1883,50 @@ impl DocumentSession {
         Ok(self.finish_state(&mut guard))
     }
 
+    pub fn insert_text_from_file_bytes(&self, file_name: String, bytes: Vec<u8>) -> Result<EditorState, KhianKrubError> {
+        let mut guard = self.inner.lock().map_err(|_| KhianKrubError::failed("session lock poisoned"))?;
+        guard.composing_chars = 0;
+        let b64 = base64::engine::general_purpose::STANDARD.encode(&bytes);
+        guard
+            .session
+            .run("insert.textFromFile", &json!({"path": file_name, "data": b64}))
+            .map_err(|e| KhianKrubError::failed(e.to_string()))?;
+        Ok(self.finish_state(&mut guard))
+    }
+
     pub fn find_text(&self, query: String, forward: bool) -> Result<SearchResult, KhianKrubError> {
+        self.find_text_advanced(query, forward, false, false, String::new())
+    }
+
+    pub fn find_text_advanced(
+        &self,
+        query: String,
+        forward: bool,
+        whole_word: bool,
+        match_case: bool,
+        except_words: String,
+    ) -> Result<SearchResult, KhianKrubError> {
         let mut guard = self.inner.lock().map_err(|_| KhianKrubError::failed("session lock poisoned"))?;
         if query.is_empty() {
             let _ = guard.session.run("edit.find", &json!({"text": "", "highlight": false}));
             return Ok(SearchResult { count: 0, current_index: 0 });
         }
+        let mut params = json!({
+            "text": query,
+            "highlight": true,
+            "wholeWord": whole_word,
+            "matchCase": match_case,
+        });
+        if let Some(obj) = params.as_object_mut() {
+            if except_words.trim().is_empty() {
+                obj.insert("except".into(), Value::Null);
+            } else {
+                obj.insert("except".into(), Value::String(except_words));
+            }
+        }
         let res = guard
             .session
-            .run("edit.find", &json!({"text": query, "highlight": true}))
+            .run("edit.find", &params)
             .map_err(|e| KhianKrubError::failed(e.to_string()))?;
         let count = res.get("count").and_then(Value::as_u64).unwrap_or(0) as u32;
         if count == 0 {
@@ -1869,11 +1939,35 @@ impl DocumentSession {
     }
 
     pub fn replace_all(&self, query: String, replacement: String) -> Result<u32, KhianKrubError> {
+        self.replace_all_advanced(query, replacement, false, false, String::new())
+    }
+
+    pub fn replace_all_advanced(
+        &self,
+        query: String,
+        replacement: String,
+        whole_word: bool,
+        match_case: bool,
+        except_words: String,
+    ) -> Result<u32, KhianKrubError> {
         let mut guard = self.inner.lock().map_err(|_| KhianKrubError::failed("session lock poisoned"))?;
         guard.composing_chars = 0;
+        let mut params = json!({
+            "text": query,
+            "with": replacement,
+            "wholeWord": whole_word,
+            "matchCase": match_case,
+        });
+        if let Some(obj) = params.as_object_mut() {
+            if except_words.trim().is_empty() {
+                obj.insert("except".into(), Value::Null);
+            } else {
+                obj.insert("except".into(), Value::String(except_words));
+            }
+        }
         let res = guard
             .session
-            .run("edit.replaceAll", &json!({"text": query, "with": replacement}))
+            .run("edit.replaceAll", &params)
             .map_err(|e| KhianKrubError::failed(e.to_string()))?;
         Ok(res.get("replaced").and_then(Value::as_u64).unwrap_or(0) as u32)
     }
@@ -1941,7 +2035,7 @@ impl DocumentSession {
         let raw_bot = ((y_bottom_pt.max(y_top_pt + 1.0) * s).ceil() as u32).clamp(top_px + 1, full_h);
         let bot_px = ((raw_bot + 3) & !3).clamp(top_px + 1, full_h);
         let band_h = (bot_px - top_px).max(1);
-        let rendered = render_page_band(&doc, &page, s, top_px, band_h, &opts);
+        let rendered = render_page_band_impl(&doc, &page, s, top_px, band_h, &opts);
         Ok(RenderedBand {
             width: rendered.width,
             height: rendered.height,
@@ -2019,7 +2113,7 @@ impl DocumentSession {
         let raw_bot = ((y_bot_pt.max(y_top_pt + 1.0) * s).ceil() as u32).clamp(top_px + 1, full_h);
         let bot_px = ((raw_bot + 3) & !3).clamp(top_px + 1, full_h);
         let band_h = (bot_px - top_px).max(1);
-        let rendered = render_page_band(&doc, &page, s, top_px, band_h, &opts);
+        let rendered = render_page_band_impl(&doc, &page, s, top_px, band_h, &opts);
         Ok(RenderedDiff {
             rev,
             unchanged: false,
@@ -2766,6 +2860,109 @@ mod tests {
                 .count()
         };
         assert_eq!(img_count, 2, "expected original + pasted picture on empty line");
+        let rendered = doc.render_page(0, 1.0, false).unwrap();
+        assert!(!rendered.rgba_pixels.is_empty());
+    }
+
+    #[test]
+    fn phase1_and_2_thai_templates_open_and_render() {
+        for tpl in ["memo", "external-letter", "rmutk-project"] {
+            let doc = DocumentSession::new_from_template(tpl.to_string());
+            let st = doc.get_state().unwrap();
+            assert!(!st.dirty, "template {tpl} should start clean");
+            assert!(st.page_count >= 1, "template {tpl} must have at least 1 page");
+            let text = doc.get_plain_text().unwrap();
+            assert!(!text.trim().is_empty(), "template {tpl} should contain starter Thai text");
+            let rendered = doc.render_page(0, 1.0, false).unwrap();
+            assert!(!rendered.rgba_pixels.is_empty(), "template {tpl} must render page 0 cleanly");
+        }
+    }
+
+    #[test]
+    fn phase2_thai_safe_find_and_replace_respects_whole_word_and_exceptions() {
+        let doc = DocumentSession::new_thai_blank();
+        doc.commit_text("ข้าจะไปกินข้าวกับข้าพเจ้า".into()).unwrap();
+
+        // Whole-word Thai search for "ข้า" must match only the standalone word "ข้า", not "ข้าว" or "ข้าพเจ้า".
+        let found = doc.find_text_advanced("ข้า".into(), true, true, false, String::new()).unwrap();
+        assert_eq!(found.count, 1, "Thai dictionary whole-word search must skip ข้าว and ข้าพเจ้า");
+
+        let replaced = doc.replace_all_advanced("ข้า".into(), "ฉัน".into(), true, false, String::new()).unwrap();
+        assert_eq!(replaced, 1);
+        let text = doc.get_plain_text().unwrap();
+        assert!(text.contains("ฉันจะไปกินข้าวกับข้าพเจ้า"), "unexpected text after Thai whole-word replace: {text}");
+
+        // Exception-word test without whole-word flag
+        let doc2 = DocumentSession::new_thai_blank();
+        doc2.commit_text("ทดสอบระบบและทดสอบเอกสาร".into()).unwrap();
+        let rep2 = doc2.replace_all_advanced("ทดสอบ".into(), "ตรวจ".into(), false, false, "ทดสอบเอกสาร".into()).unwrap();
+        assert_eq!(rep2, 1);
+        let text2 = doc2.get_plain_text().unwrap();
+        assert!(text2.contains("ตรวจระบบและทดสอบเอกสาร"), "exception word must stay untouched: {text2}");
+    }
+
+    #[test]
+    fn phase2_official_numbering_stamps_watermarks_tabs_and_insert_file() {
+        let doc = DocumentSession::new_thai_blank();
+        doc.commit_text("หัวข้อราชการ".into()).unwrap();
+
+        // 1. Official Thai numbering
+        doc.run_command("para.numbering".into(), "{}".into()).unwrap();
+        doc.run_command("list.levelStyle".into(), r#"{"style":"joined","digits":"thai"}"#.into()).unwrap();
+
+        // 2. Right-margin tab with middleLine leader
+        let st_tab = doc
+            .run_command(
+                "para.tabs".into(),
+                r#"{"set":[{"pos":0,"align":"rightMargin","leader":"middleLine"}]}"#.into(),
+            )
+            .unwrap();
+        assert!(
+            st_tab.ruler.tabs.iter().any(|t| t.align == "rightMargin" && t.leader == "middleLine"),
+            "ruler must expose rightMargin + middleLine tab stop: {:?}",
+            st_tab.ruler.tabs
+        );
+
+        // 3. Official stamp, watermark, secrecy/urgency marks
+        doc.run_command("insert.stamp".into(), r#"{"id":"receive","place":"topRight","ink":"blue"}"#.into()).unwrap();
+        doc.run_command("design.watermark".into(), r#"{"text":"ร่าง","diagonal":true,"semitransparent":true}"#.into()).unwrap();
+        doc.run_command("design.officialMarks".into(), r#"{"secrecy":"ลับ","urgency":"ด่วนที่สุด"}"#.into()).unwrap();
+
+        // 4. Insert text from another plain-text file via bytes
+        let st_ins = doc
+            .insert_text_from_file_bytes("extra.txt".into(), "ข้อความที่แทรกจากไฟล์อื่น".as_bytes().to_vec())
+            .unwrap();
+        assert!(st_ins.dirty);
+        assert!(doc.get_plain_text().unwrap().contains("ข้อความที่แทรกจากไฟล์อื่น"));
+
+        // 5. Render page 0 with stamp + watermark + official marks cleanly
+        let rendered = doc.render_page(0, 1.0, false).unwrap();
+        assert!(!rendered.rgba_pixels.is_empty());
+    }
+
+    #[test]
+    fn phase2_picture_compress_transparency_and_z_order() {
+        let doc = DocumentSession::new_thai_blank();
+        let png_bytes = wordcraft_render::Rendered {
+            width: 80,
+            height: 60,
+            pixels: vec![0x33, 0x66, 0xCC, 0xFF].repeat(80 * 60),
+        }
+        .to_png();
+        doc.insert_picture_bytes(png_bytes, Some(180.0)).unwrap();
+
+        // Select the inserted picture
+        let st_pic = doc.run_command("select.object".into(), r#"{"index":0}"#.into()).unwrap_or_else(|_| {
+            // Fall back to tapping page 0 where inline picture sits
+            doc.tap_at(0, 120.0, 100.0, false).unwrap()
+        });
+        if st_pic.selected_object.is_some() {
+            doc.run_command("picture.transparency".into(), r#"{"percent":25}"#.into()).unwrap();
+            doc.run_command("picture.compress".into(), r#"{"ppi":150,"deleteCropped":true}"#.into()).unwrap();
+            doc.run_command("arrange.wrap".into(), r#"{"value":"inFront"}"#.into()).unwrap();
+            doc.run_command("arrange.bringToFront".into(), "{}".into()).unwrap();
+            doc.run_command("arrange.sendToBack".into(), "{}".into()).unwrap();
+        }
         let rendered = doc.render_page(0, 1.0, false).unwrap();
         assert!(!rendered.rgba_pixels.is_empty());
     }

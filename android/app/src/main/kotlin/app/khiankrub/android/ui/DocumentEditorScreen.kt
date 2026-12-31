@@ -63,6 +63,7 @@ import androidx.compose.material.icons.automirrored.filled.FormatListBulleted
 import androidx.compose.material.icons.automirrored.filled.KeyboardTab
 import androidx.compose.material.icons.automirrored.filled.Redo
 import androidx.compose.material.icons.automirrored.filled.Undo
+import androidx.compose.material.icons.filled.Approval
 import androidx.compose.material.icons.filled.BorderColor
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
@@ -72,6 +73,7 @@ import androidx.compose.material.icons.filled.ContentPaste
 import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.FileOpen
 import androidx.compose.material.icons.filled.FontDownload
 import androidx.compose.material.icons.filled.FormatAlignCenter
 import androidx.compose.material.icons.filled.FormatAlignJustify
@@ -88,6 +90,7 @@ import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.KeyboardHide
 import androidx.compose.material.icons.filled.Layers
+import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.PictureAsPdf
@@ -119,6 +122,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Slider
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
@@ -391,6 +395,7 @@ private enum class ActiveSheet {
     FONT_STYLE_HUB,
     PARAGRAPH_HUB,
     TABLE_HUB,
+    THAI_DOC_TOOLS,
     TABS,
     HEADER_FOOTER,
     OBJECT_SIZE,
@@ -413,6 +418,7 @@ fun DocumentEditorScreen(
     onShareDocx: () -> Unit,
     onSharePdf: () -> Unit,
     onPickPicture: () -> Unit,
+    onInsertTextFromFile: () -> Unit,
     onImportFont: () -> Unit,
     onOpenLicenses: () -> Unit,
     onDirtyRecoverySnapshot: () -> Unit,
@@ -452,8 +458,13 @@ fun DocumentEditorScreen(
     var activeSheet by remember { mutableStateOf(ActiveSheet.NONE) }
     var showRuler by remember { mutableStateOf(DocumentStorage.getShowRuler(context)) }
     var rulerUseCm by remember { mutableStateOf(DocumentStorage.getRulerUseCm(context)) }
+    var thaiDigitsTypingMode by remember { mutableStateOf(DocumentStorage.getThaiDigitsTyping(context)) }
+    var findMatchStatus by remember { mutableStateOf<Pair<Int, Int>?>(null) }
     var selectedTabKind by remember { mutableStateOf("left") }
     var rulerGuide by remember { mutableStateOf<RulerGuideOverlay?>(null) }
+    // Read ONLY inside Canvas draw scope so 530ms caret blink triggers zero recompositions!
+    val caretBlinkState = remember { mutableStateOf(true) }
+    var imeView by remember { mutableStateOf<EditorInputView?>(null) }
 
     fun setShowRulerPersisted(on: Boolean) {
         showRuler = on
@@ -466,9 +477,19 @@ fun DocumentEditorScreen(
         rulerUseCm = next
         DocumentStorage.setRulerUseCm(context, next)
     }
-    // Read ONLY inside Canvas draw scope so 530ms caret blink triggers zero recompositions!
-    val caretBlinkState = remember { mutableStateOf(true) }
-    var imeView by remember { mutableStateOf<EditorInputView?>(null) }
+
+    fun toggleThaiDigitsTypingPersisted() {
+        val next = !thaiDigitsTypingMode
+        thaiDigitsTypingMode = next
+        DocumentStorage.setThaiDigitsTyping(context, next)
+        imeView?.thaiDigitsMode = next
+        scope.launch {
+            snackbarHostState.showSnackbar(
+                if (next) "เปิดโหมดพิมพ์เลขไทย (๐–๙) เมื่อกดแป้นตัวเลข"
+                else "ปิดโหมดพิมพ์เลขไทย (กลับเป็นอารบิก 0–9)"
+            )
+        }
+    }
     var fontCatalog by remember { mutableStateOf(FontManager.peekCatalog()) }
     var optimisticFmt by remember(session) { mutableStateOf<OptimisticFormat?>(null) }
 
@@ -1223,13 +1244,24 @@ fun DocumentEditorScreen(
                                 showGoToPageDialog = true
                             },
                         ) {
-                            Text(
-                                text = documentTitle + if (state.dirty) " •" else "",
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.SemiBold,
-                            )
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                if (state.isPasswordProtected) {
+                                    Icon(
+                                        imageVector = Icons.Default.Lock,
+                                        contentDescription = "เอกสารเข้ารหัสด้วยรหัสผ่าน",
+                                        tint = KhianKrubColors.BandGold,
+                                        modifier = Modifier.size(15.dp),
+                                    )
+                                    Spacer(Modifier.width(4.dp))
+                                }
+                                Text(
+                                    text = documentTitle + if (state.dirty) " •" else "",
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                            }
                             val modePrefix = when {
                                 isViewOnly -> "อ่านอย่างเดียว · "
                                 externalKeyboardMode -> "คีย์บอร์ดนอก · "
@@ -1374,6 +1406,22 @@ fun DocumentEditorScreen(
                                             openSheetFast(ActiveSheet.TABS)
                                         },
                                     )
+                                    DropdownMenuItem(
+                                        text = { Text("ตรายาง ลายน้ำ ชั้นความลับ & QR…") },
+                                        leadingIcon = { Icon(Icons.Default.Approval, contentDescription = null) },
+                                        onClick = {
+                                            showOverflowMenu = false
+                                            openSheetFast(ActiveSheet.THAI_DOC_TOOLS)
+                                        },
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text("แทรกเนื้อหาจากไฟล์อื่น…") },
+                                        leadingIcon = { Icon(Icons.Default.FileOpen, contentDescription = null) },
+                                        onClick = {
+                                            showOverflowMenu = false
+                                            flushThenRun(onInsertTextFromFile)
+                                        },
+                                    )
                                 }
                                 HorizontalDivider()
                                 DropdownMenuItem(
@@ -1503,7 +1551,10 @@ fun DocumentEditorScreen(
                             userZoom = userZoom,
                             externalKeyboardMode = externalKeyboardMode,
                             showRuler = showRuler,
+                            thaiDigitsTypingMode = thaiDigitsTypingMode,
                             onToggleRuler = { setShowRulerPersisted(!showRuler) },
+                            onToggleThaiDigitsTyping = { toggleThaiDigitsTypingPersisted() },
+                            onOpenThaiDocTools = { openSheetFast(ActiveSheet.THAI_DOC_TOOLS) },
                             onInsertTab = { runCmd("text.tab", messageOnError = false) },
                             onZoomOut = { userZoom = (userZoom - 0.15f).coerceIn(0.6f, 3.5f) },
                             onZoomReset = { userZoom = 1.0f },
@@ -1572,36 +1623,45 @@ fun DocumentEditorScreen(
                 if (showFindBar) {
                     FindReplaceBar(
                         readOnly = isViewOnly,
-                        onFind = { query, forward ->
+                        matchStatus = findMatchStatus,
+                        onFind = { query, forward, wholeWord, matchCase, exceptWords ->
                             scope.launch(sessionDispatcher) {
                                 val (_, acked) = drainEditQueueOnWorker()
                                 runCatching {
-                                    val res = session.findText(query, forward)
+                                    val res = session.findTextAdvanced(query, forward, wholeWord, matchCase, exceptWords)
                                     val st = session.getState()
                                     res to st
                                 }.onSuccess { (res, st) ->
                                     commitStateAtomically(st, ackedImeOps = acked, forceImeRestart = true)
+                                    withContext(Dispatchers.Main.immediate) {
+                                        findMatchStatus = if (query.isEmpty()) null
+                                        else (res.currentIndex.toInt() to res.count.toInt())
+                                    }
                                     if (query.isNotEmpty() && res.count == 0u) {
                                         snackbarHostState.showSnackbar("ไม่พบ \"$query\"")
                                     }
                                 }
                             }
                         },
-                        onReplaceAll = { query, replacement ->
+                        onReplaceAll = { query, replacement, wholeWord, matchCase, exceptWords ->
                             scope.launch(sessionDispatcher) {
                                 val (_, acked) = drainEditQueueOnWorker()
                                 runCatching {
-                                    val count = session.replaceAll(query, replacement)
+                                    val count = session.replaceAllAdvanced(query, replacement, wholeWord, matchCase, exceptWords)
                                     val st = session.getState()
                                     count to st
                                 }.onSuccess { (count, st) ->
                                     commitStateAtomically(st, ackedImeOps = acked, forceImeRestart = true)
+                                    withContext(Dispatchers.Main.immediate) {
+                                        findMatchStatus = null
+                                    }
                                     snackbarHostState.showSnackbar("แทนที่แล้ว $count ตำแหน่ง")
                                 }
                             }
                         },
                         onClose = {
                             scope.launch(sessionDispatcher) { runCatching { session.findText("", true) } }
+                            findMatchStatus = null
                             showFindBar = false
                             if (isViewOnly || externalKeyboardMode) {
                                 imeView?.focusWithoutSoftKeyboard()
@@ -1780,6 +1840,7 @@ fun DocumentEditorScreen(
                         factory = { ctx ->
                             EditorInputView(ctx).also { v ->
                                 v.host = imeHost
+                                v.thaiDigitsMode = thaiDigitsTypingMode
                                 v.syncInitialIfNeeded(runCatching { session.getInputContext(4096u) }.getOrNull())
                                 v.applyInputMode(
                                     readOnly = isViewOnly,
@@ -1790,6 +1851,7 @@ fun DocumentEditorScreen(
                         },
                         update = { v ->
                             v.host = imeHost
+                            v.thaiDigitsMode = thaiDigitsTypingMode
                             v.applyInputMode(
                                 readOnly = isViewOnly,
                                 suppressSoftKeyboard = isViewOnly || externalKeyboardMode,
@@ -2824,6 +2886,19 @@ fun DocumentEditorScreen(
                                 onSelectMultilevelKind = { kind ->
                                     runCmd("para.multilevel", JSONObject().put("kind", kind))
                                 },
+                                onSelectOfficialThaiList = { style, digits ->
+                                    val needsNumbering = !state.isNumbered
+                                    dispatchSessionOp(forceImeRestart = false) {
+                                        if (needsNumbering) {
+                                            session.runCommand("para.numbering", "{}")
+                                        }
+                                        val params = JSONObject()
+                                            .put("style", style)
+                                            .put("digits", digits)
+                                            .toString()
+                                        session.runCommand("list.levelStyle", params)
+                                    }
+                                },
                                 onTurnOffList = {
                                     if (state.isBulleted) {
                                         runCmd("para.bullets", JSONObject().put("off", true))
@@ -2933,6 +3008,16 @@ fun DocumentEditorScreen(
                                 onSetColumnWidthPt = { widthPt ->
                                     runCmd("table.columnWidth", JSONObject().put("width", widthPt.toDouble()))
                                 },
+                                onSetCellMargins = { topPt, leftPt, bottomPt, rightPt ->
+                                    runCmd(
+                                        "table.cellMargins",
+                                        JSONObject()
+                                            .put("top", topPt.toDouble())
+                                            .put("left", leftPt.toDouble())
+                                            .put("bottom", bottomPt.toDouble())
+                                            .put("right", rightPt.toDouble()),
+                                    )
+                                },
                                 onToggleRepeatHeader = { on ->
                                     runCmd("table.repeatHeader", JSONObject().put("value", on))
                                 },
@@ -2963,6 +3048,56 @@ fun DocumentEditorScreen(
                                             .put("width", widthPt.toDouble())
                                             .put("scope", scopeMode),
                                     )
+                                },
+                                onClose = { activeSheet = ActiveSheet.NONE },
+                            )
+                            ActiveSheet.THAI_DOC_TOOLS -> ThaiDocumentToolsSheet(
+                                onInsertStamp = { id, place, ink, unit ->
+                                    activeSheet = ActiveSheet.NONE
+                                    val params = JSONObject()
+                                        .put("id", id)
+                                        .put("place", place)
+                                        .put("ink", ink)
+                                    if (unit.isNotEmpty()) params.put("unit", unit)
+                                    runCmd("insert.stamp", params)
+                                    scope.launch { snackbarHostState.showSnackbar("แทรกตราประทับลงเอกสารแล้ว (กดเลิกทำได้)") }
+                                },
+                                onSetWatermark = { text, diagonal, semitransparent ->
+                                    activeSheet = ActiveSheet.NONE
+                                    runCmd(
+                                        "design.watermark",
+                                        JSONObject()
+                                            .put("text", text)
+                                            .put("diagonal", diagonal)
+                                            .put("semitransparent", semitransparent),
+                                    )
+                                    scope.launch { snackbarHostState.showSnackbar("ใส่ลายน้ำ \"$text\" แล้ว") }
+                                },
+                                onRemoveWatermark = {
+                                    activeSheet = ActiveSheet.NONE
+                                    runCmd("design.watermark", JSONObject().put("remove", true))
+                                    scope.launch { snackbarHostState.showSnackbar("ลบลายน้ำออกแล้ว") }
+                                },
+                                onSetOfficialMarks = { secrecy, urgency ->
+                                    val params = JSONObject()
+                                    if (secrecy != null) params.put("secrecy", secrecy)
+                                    if (urgency != null) params.put("urgency", urgency)
+                                    runCmd("design.officialMarks", params)
+                                },
+                                onInsertQrCode = { text, sizePt, caption ->
+                                    activeSheet = ActiveSheet.NONE
+                                    runCmd(
+                                        "insert.qrCode",
+                                        JSONObject()
+                                            .put("text", text)
+                                            .put("size", sizePt.toDouble())
+                                            .put("caption", caption),
+                                    )
+                                    scope.launch { snackbarHostState.showSnackbar("แทรก QR Code แล้ว") }
+                                },
+                                onInsertTextFromFile = {
+                                    activeSheet = ActiveSheet.NONE
+                                    flushThenRun(onInsertTextFromFile)
                                 },
                                 onClose = { activeSheet = ActiveSheet.NONE },
                             )
@@ -3097,6 +3232,31 @@ fun DocumentEditorScreen(
                                         onRotate = { dir ->
                                             runCmd("arrange.rotate", JSONObject().put("direction", dir))
                                         },
+                                        onSetTransparency = { pct ->
+                                            runCmd("picture.transparency", JSONObject().put("percent", pct.toDouble()))
+                                        },
+                                        onCompressPicture = { ppi, applyAll ->
+                                            scope.launch(sessionDispatcher) {
+                                                val (_, acked) = drainEditQueueOnWorker()
+                                                runCatching {
+                                                    val params = JSONObject()
+                                                        .put("ppi", ppi)
+                                                        .put("deleteCropped", true)
+                                                        .put("all", applyAll)
+                                                        .toString()
+                                                    session.runCommand("picture.compress", params)
+                                                }.onSuccess { st ->
+                                                    commitStateAtomically(st, ackedImeOps = acked, forceImeRestart = false)
+                                                    val scopeText = if (applyAll) "ทุกรูปในเอกสาร" else "รูปที่เลือก"
+                                                    snackbarHostState.showSnackbar("บีบอัด$scopeText (${ppi} ppi) เรียบร้อยแล้ว (กดเลิกทำได้)")
+                                                }.onFailure { err ->
+                                                    snackbarHostState.showSnackbar("บีบอัดรูปไม่สำเร็จ: ${err.message}")
+                                                }
+                                            }
+                                        },
+                                        onZOrder = { cmdId ->
+                                            runCmd(cmdId)
+                                        },
                                         onResetPicture = {
                                             activeSheet = ActiveSheet.NONE
                                             runCmd("picture.reset")
@@ -3201,6 +3361,13 @@ fun DocumentEditorScreen(
                     Text("จำนวนคำ: $displayedWordCount คำ")
                     Text("ฟอนต์ปัจจุบัน: $effFontName${effFontSize?.let { " (${it.toInt()} pt)" } ?: ""}")
                     Text("จัดย่อหน้า: ${alignThaiLabel(effAlign)}")
+                    if (state.isPasswordProtected) {
+                        Text(
+                            text = "สถานะความปลอดภัย: เข้ารหัสด้วยรหัสผ่าน (รองรับบันทึกเป็น .docx)",
+                            color = MaterialTheme.colorScheme.primary,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    }
                 }
             },
             confirmButton = {
@@ -3412,7 +3579,10 @@ private fun FormattingBottomBar(
     userZoom: Float,
     externalKeyboardMode: Boolean,
     showRuler: Boolean,
+    thaiDigitsTypingMode: Boolean,
     onToggleRuler: () -> Unit,
+    onToggleThaiDigitsTyping: () -> Unit,
+    onOpenThaiDocTools: () -> Unit,
     onInsertTab: () -> Unit,
     onZoomOut: () -> Unit,
     onZoomReset: () -> Unit,
@@ -3663,6 +3833,25 @@ private fun FormattingBottomBar(
 
         FmtIconBtn(Icons.AutoMirrored.Filled.KeyboardTab, "แทรกแท็บ (Tab)", false, onInsertTab)
 
+        // Live Thai digit typing mode (maps keyboard 0-9 -> ๐-๙)
+        Surface(
+            shape = RoundedCornerShape(8.dp),
+            color = if (thaiDigitsTypingMode) KhianKrubColors.BandNavy else MaterialTheme.colorScheme.surfaceVariant,
+            modifier = Modifier
+                .height(36.dp)
+                .clickable(onClick = onToggleThaiDigitsTyping),
+        ) {
+            Box(modifier = Modifier.padding(horizontal = 10.dp), contentAlignment = Alignment.Center) {
+                Text(
+                    text = if (thaiDigitsTypingMode) "พิมพ์ ๐–๙" else "๐–๙",
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = if (thaiDigitsTypingMode) KhianKrubColors.BandGold else MaterialTheme.colorScheme.onSurface,
+                )
+            }
+        }
+
+        // Convert selected/document digits between Arabic & Thai
         Surface(
             shape = RoundedCornerShape(8.dp),
             color = MaterialTheme.colorScheme.surfaceVariant,
@@ -3671,7 +3860,30 @@ private fun FormattingBottomBar(
                 .clickable(onClick = onToggleThaiDigits),
         ) {
             Box(modifier = Modifier.padding(horizontal = 10.dp), contentAlignment = Alignment.Center) {
-                Text("๑๒๓", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
+                Text("แปลง ๑๒๓", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
+            }
+        }
+
+        // Thai Official Tools Hub (Stamps, Watermarks, Secrecy/Urgency, QR Code, Insert from File)
+        Surface(
+            shape = RoundedCornerShape(8.dp),
+            color = MaterialTheme.colorScheme.surfaceVariant,
+            modifier = Modifier
+                .height(36.dp)
+                .clickable(onClick = onOpenThaiDocTools),
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Approval,
+                    contentDescription = "เครื่องมือเอกสารไทย (ตรายาง ลายน้ำ ชั้นความลับ QR)",
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(16.dp),
+                )
+                Text("ตรายาง/QR", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
             }
         }
 
@@ -3731,39 +3943,121 @@ private fun FmtIconBtn(
 @Composable
 private fun FindReplaceBar(
     readOnly: Boolean,
-    onFind: (String, Boolean) -> Unit,
-    onReplaceAll: (String, String) -> Unit,
+    matchStatus: Pair<Int, Int>?,
+    onFind: (query: String, forward: Boolean, wholeWord: Boolean, matchCase: Boolean, exceptWords: String) -> Unit,
+    onReplaceAll: (query: String, replacement: String, wholeWord: Boolean, matchCase: Boolean, exceptWords: String) -> Unit,
     onClose: () -> Unit,
 ) {
     var query by remember { mutableStateOf("") }
     var replaceWith by remember { mutableStateOf("") }
+    var wholeWord by remember { mutableStateOf(false) }
+    var matchCase by remember { mutableStateOf(false) }
+    var showExceptions by remember { mutableStateOf(false) }
+    var exceptInput by remember { mutableStateOf("") }
+
+    fun parsedExceptionCount(): Int = exceptInput
+        .split(',', '،', '\n')
+        .count { it.trim().isNotEmpty() }
 
     Surface(
         color = MaterialTheme.colorScheme.surface,
         tonalElevation = 2.dp,
         modifier = Modifier.fillMaxWidth(),
     ) {
-        Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
+        Column(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 OutlinedTextField(
                     value = query,
                     onValueChange = { query = it },
                     placeholder = { Text("ค้นหาคำ…") },
+                    trailingIcon = matchStatus?.let { (idx, cnt) ->
+                        {
+                            Text(
+                                text = if (cnt > 0) "${idx + 1}/$cnt" else "0/0",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (cnt > 0) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.padding(end = 6.dp),
+                            )
+                        }
+                    },
                     singleLine = true,
                     modifier = Modifier.weight(1f),
                 )
-                IconButton(onClick = { onFind(query, false) }) {
+                IconButton(onClick = { onFind(query, false, wholeWord, matchCase, exceptInput) }) {
                     Icon(Icons.Default.KeyboardArrowUp, contentDescription = "ก่อนหน้า")
                 }
-                IconButton(onClick = { onFind(query, true) }) {
+                IconButton(onClick = { onFind(query, true, wholeWord, matchCase, exceptInput) }) {
                     Icon(Icons.Default.KeyboardArrowDown, contentDescription = "ถัดไป")
                 }
                 IconButton(onClick = onClose) {
                     Icon(Icons.Default.Close, contentDescription = "ปิด")
                 }
             }
+
+            // Thai-safe Find & Replace options (ICU4X Thai dictionary word boundaries + exclusions)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = if (wholeWord) KhianKrubColors.BandNavy else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f),
+                    modifier = Modifier.clickable { wholeWord = !wholeWord },
+                ) {
+                    Text(
+                        text = if (wholeWord) "✓ เฉพาะทั้งคำไทย" else "เฉพาะทั้งคำไทย",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = if (wholeWord) FontWeight.Bold else FontWeight.Medium,
+                        color = if (wholeWord) Color.White else MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                    )
+                }
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = if (matchCase) KhianKrubColors.BandNavy else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f),
+                    modifier = Modifier.clickable { matchCase = !matchCase },
+                ) {
+                    Text(
+                        text = if (matchCase) "✓ ตรงตัวพิมพ์ Aa" else "ตรงตัวพิมพ์ Aa",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = if (matchCase) FontWeight.Bold else FontWeight.Medium,
+                        color = if (matchCase) Color.White else MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                    )
+                }
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = if (showExceptions || exceptInput.isNotBlank()) KhianKrubColors.BandNavy else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f),
+                    modifier = Modifier.clickable { showExceptions = !showExceptions },
+                ) {
+                    Text(
+                        text = if (exceptInput.isNotBlank()) "คำยกเว้น (${parsedExceptionCount()})" else "คำยกเว้น…",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = if (showExceptions || exceptInput.isNotBlank()) FontWeight.Bold else FontWeight.Medium,
+                        color = if (showExceptions || exceptInput.isNotBlank()) Color.White else MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                    )
+                }
+            }
+
+            if (showExceptions) {
+                OutlinedTextField(
+                    value = exceptInput,
+                    onValueChange = { exceptInput = it },
+                    placeholder = { Text("คำที่ข้ามไม่แทนที่ เช่น การค้า, สินค้า (คั่นด้วยจุลภาค)") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+
             if (!readOnly) {
-                Spacer(Modifier.height(6.dp))
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedTextField(
                         value = replaceWith,
@@ -3772,7 +4066,11 @@ private fun FindReplaceBar(
                         singleLine = true,
                         modifier = Modifier.weight(1f),
                     )
-                    TextButton(onClick = { if (query.isNotEmpty()) onReplaceAll(query, replaceWith) }) {
+                    TextButton(onClick = {
+                        if (query.isNotEmpty()) {
+                            onReplaceAll(query, replaceWith, wholeWord, matchCase, exceptInput)
+                        }
+                    }) {
                         Text("แทนที่ทั้งหมด")
                     }
                 }
@@ -4427,9 +4725,13 @@ private fun ObjectSizePickerSheet(
     onScaleRelative: (Float) -> Unit,
     onSelectPageWidthFraction: (Float) -> Unit,
     onRotate: (String) -> Unit,
+    onSetTransparency: (Float) -> Unit,
+    onCompressPicture: (ppi: Int, applyAll: Boolean) -> Unit,
+    onZOrder: (cmdId: String) -> Unit,
     onResetPicture: () -> Unit,
 ) {
     val accent = MaterialTheme.colorScheme.primary
+    var transparencyPct by remember(obj) { mutableFloatStateOf(0f) }
     val usableW = (pageWidthPt - 144f).coerceAtLeast(pageWidthPt * 0.72f)
     val widthPresets = listOf(
         0.25f to "เล็ก (25% ของหน้า)",
@@ -4439,10 +4741,11 @@ private fun ObjectSizePickerSheet(
     )
     Column(
         modifier = Modifier
+            .heightIn(max = 520.dp)
             .verticalScroll(rememberScrollState())
             .padding(horizontal = 16.dp, vertical = 12.dp),
     ) {
-        Text("ปรับขนาดรูปภาพ", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+        Text("ปรับขนาดและแต่งรูปภาพ", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
         Spacer(Modifier.height(4.dp))
         Text(
             text = "ขนาดปัจจุบัน: ${formatPtCm(obj.width)} × ${formatPtCm(obj.height)} ซม. (${obj.width.roundToInt()} × ${obj.height.roundToInt()} pt)",
@@ -4535,10 +4838,135 @@ private fun ObjectSizePickerSheet(
             }
         }
 
-        if (obj.isPicture) {
+        if (obj.isFloating) {
+            Spacer(Modifier.height(10.dp))
+            Text("จัดลำดับชั้นวัตถุ (Z-Order)", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
             Spacer(Modifier.height(6.dp))
-            TextButton(onClick = onResetPicture) {
-                Text("รีเซ็ตกลับขนาดเดิมของรูป")
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                listOf(
+                    "arrange.bringToFront" to "หน้าสุด",
+                    "arrange.bringForward" to "ขึ้น 1 ชั้น",
+                    "arrange.sendBackward" to "ลง 1 ชั้น",
+                    "arrange.sendToBack" to "หลังสุด",
+                ).forEach { (cmdId, label) ->
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant,
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable { onZOrder(cmdId) },
+                    ) {
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier.padding(vertical = 8.dp, horizontal = 4.dp),
+                        ) {
+                            Text(label, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                        }
+                    }
+                }
+            }
+        }
+
+        if (obj.isPicture) {
+            Spacer(Modifier.height(12.dp))
+            HorizontalDivider()
+            Spacer(Modifier.height(10.dp))
+
+            // Picture Transparency
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text("ความโปร่งใสของรูป (Transparency)", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
+                Text("${transparencyPct.roundToInt()}%", style = MaterialTheme.typography.labelMedium, color = accent, fontWeight = FontWeight.Bold)
+            }
+            Slider(
+                value = transparencyPct,
+                onValueChange = { transparencyPct = it },
+                onValueChangeFinished = { onSetTransparency(transparencyPct) },
+                valueRange = 0f..90f,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                listOf(0f to "ทึบ 0%", 25f to "จาง 25%", 50f to "จาง 50%", 75f to "จาง 75%").forEach { (pct, label) ->
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = if (abs(transparencyPct - pct) < 4f) KhianKrubColors.BandNavy else MaterialTheme.colorScheme.surfaceVariant,
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable {
+                                transparencyPct = pct
+                                onSetTransparency(pct)
+                            },
+                    ) {
+                        Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(vertical = 7.dp)) {
+                            Text(
+                                text = label,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (abs(transparencyPct - pct) < 4f) Color.White else MaterialTheme.colorScheme.onSurface,
+                                fontWeight = FontWeight.Medium,
+                            )
+                        }
+                    }
+                }
+            }
+
+            Spacer(Modifier.height(12.dp))
+
+            // Compress Picture (reduce DOCX file size)
+            Text("บีบอัดรูปภาพเพื่อลดขนาดไฟล์ (.docx)", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
+            Spacer(Modifier.height(6.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                listOf(
+                    330 to "330 ppi\nพิมพ์คม",
+                    220 to "220 ppi\nมาตรฐาน",
+                    150 to "150 ppi\nแชร์/เว็บ",
+                    96 to "96 ppi\nประหยัดสุด",
+                ).forEach { (ppi, label) ->
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant,
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable { onCompressPicture(ppi, false) },
+                    ) {
+                        Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(vertical = 8.dp, horizontal = 2.dp)) {
+                            Text(
+                                text = label,
+                                style = MaterialTheme.typography.labelSmall,
+                                textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                        }
+                    }
+                }
+            }
+
+            Spacer(Modifier.height(8.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                TextButton(onClick = { onCompressPicture(150, true) }) {
+                    Text("บีบอัดทุกรูปในเอกสาร (150 ppi)")
+                }
+                TextButton(onClick = onResetPicture) {
+                    Text("คืนค่ารูปเดิม")
+                }
             }
         }
     }

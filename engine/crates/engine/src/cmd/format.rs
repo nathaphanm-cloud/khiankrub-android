@@ -116,6 +116,11 @@ pub fn specs() -> Vec<CommandSpec> {
         CommandSpec::new("format.thaiDigits", "Thai Digits", "Home › Paragraph", thai_digits).params(
             r#"{"mode"?: "thai|arabic" (the other way from what the text has when not given), "scope"?: "selection|document"} → 0–9 become ๐–๙ (or back) in text whose font has the Thai digits; others stay, counted in `skipped`"#,
         ),
+        CommandSpec::new("format.typeThaiDigits", "Type Thai Digits", "Home › Paragraph", type_thai_digits)
+            .params(
+                r#"{"value"?: bool (toggles when not given)} → {"value": bool}: while on, a typed 0–9 (top row or keypad) goes in as ๐–๙ where the font has them; the same switch as AutoCorrect's "thaiDigits", saved between runs"#,
+            )
+            .pure(),
         CommandSpec::new("format.arabicDigits", "Arabic Digits", "Home › Paragraph", |s, v| {
             thai_digits(s, &json!({"mode": "arabic", "scope": p::str(v, "scope")}))
         })
@@ -616,6 +621,14 @@ pub fn font_has_thai_digits(doc: &wordcraft_doc::Document, p: &wordcraft_doc::Pa
     wordcraft_fonts::FontDb::global().face(&r.font_cs, style).covers('\u{0E50}')
 }
 
+/// `format.typeThaiDigits`: turns typing Thai digits on or off (the Thai Digits toggle beside
+/// the Thai Digits button).
+fn type_thai_digits(s: &mut Session, v: &Value) -> CmdResult {
+    let ac = &mut s.prefs.autocorrect;
+    ac.thai_digits = p::bool(v, "value").unwrap_or(!ac.thai_digits);
+    Ok(json!({"value": ac.thai_digits}))
+}
+
 /// `format.thaiDigits`: Arabic digits 0–9 become Thai digits ๐–๙, or back, in the selection or, with
 /// nothing selected or `scope: "document"`, in the whole body text. The text really changes
 /// (copying, searching, saving and PDF all see Thai digits). A digit stays as it is where its font
@@ -870,6 +883,13 @@ fn set(s: &mut Session, v: &Value) -> CmdResult {
             c.border = None;
         }
     })
+}
+
+/// The text effects of the selected text; `None` when it has none or they differ.
+pub fn text_effects(s: &Session) -> Option<wordcraft_doc::wordart::TextEffects> {
+    let mut all = resolved(s).into_iter().map(|r| r.text_effects);
+    let first = all.next()?;
+    all.all(|e| e == first).then_some(first)?.map(|e| *e)
 }
 
 /// What the ribbon shows: the formatting at the selection (mixed values are null).

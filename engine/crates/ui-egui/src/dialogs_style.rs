@@ -53,12 +53,13 @@ pub(crate) const UNDERLINES: [(&str, &str); 9] = [
 /// Tab stop alignments and leaders offered: (model value, label).
 const TAB_ALIGNS: [(TabAlign, &str); 5] =
     [(TabAlign::Left, "Left"), (TabAlign::Center, "Center"), (TabAlign::Right, "Right"), (TabAlign::Decimal, "Decimal"), (TabAlign::Bar, "Bar")];
-const TAB_LEADERS: [(TabLeader, &str); 5] = [
+const TAB_LEADERS: [(TabLeader, &str); 6] = [
     (TabLeader::None, "None"),
     (TabLeader::Dot, "....."),
     (TabLeader::Hyphen, "-----"),
     (TabLeader::Underscore, "_____"),
     (TabLeader::MiddleDot, "·····"),
+    (TabLeader::MiddleLine, "———"),
 ];
 
 /// Border line styles offered: (OOXML name, label).
@@ -302,7 +303,9 @@ impl StyleForm {
             small_caps: rc.small_caps,
             caps: rc.caps,
             spacing: rc.spacing,
-            left: rp.indent_left / k,
+            // As in Word's Paragraph dialog, Left is where the first line of a hanging indent
+            // starts (`w:left` less `w:hanging`); `para` adds the hang back.
+            left: (rp.indent_left - (-rp.indent_first).max(0.0)) / k,
             right: rp.indent_right / k,
             first: rp.indent_first / k,
             before: rp.space_before,
@@ -420,7 +423,7 @@ impl StyleForm {
         Some(ParaProps {
             align: self.changed(|f| f.align.clone()).then_some(align_of(&self.align)),
             bidi: self.changed(|f| f.rtl).then_some(self.rtl),
-            indent_left: ch(|f| f.left.to_bits()).then_some(self.left * k),
+            indent_left: (ch(|f| f.left.to_bits()) || ch(|f| f.first.to_bits())).then_some((self.left + (-self.first).max(0.0)) * k),
             indent_right: ch(|f| f.right.to_bits()).then_some(self.right * k),
             indent_first: ch(|f| f.first.to_bits()).then_some(self.first * k),
             space_before: ch(|f| f.before.to_bits()).then_some(self.before.clamp(0.0, 1584.0)),
@@ -813,7 +816,7 @@ fn position_page(ui: &mut Ui, f: &mut StyleForm) {
     heading(ui, "Spacing");
     egui::Grid::new("ms_charsp").num_columns(2).spacing(vec2(10.0, 8.0)).show(ui, |ui| {
         ui.label(tl!("Character spacing (pt):"));
-        ui.add(crate::numfield::NumField::new(&mut f.spacing).speed(0.1).range(-20.0..=20.0).spinner());
+        ui.add(crate::numfield::NumField::new(&mut f.spacing).speed(0.1).range(-20.0..=20.0).pane(90.0, [tl!("Increase"), tl!("Decrease")]));
         ui.end_row();
         ui.checkbox(&mut f.kern, tl!("Kerning for fonts (pt) and up:"));
         ui.add_enabled(f.kern, crate::numfield::NumField::new(&mut f.kern_at).range(1.0..=1638.0).speed(0.5));
@@ -1057,26 +1060,12 @@ fn numbering_page(ui: &mut Ui, f: &mut StyleForm) {
 
 fn highlight_page(ui: &mut Ui, f: &mut StyleForm) {
     heading(ui, "Highlighting");
-    if ui.steady_label(f.highlight == Highlight::None, tl!("No Color")).clicked() {
+    if krub_icons::swatch::row(ui, None, tl!("No Color"), f.highlight == Highlight::None).clicked() {
         f.highlight = Highlight::None;
     }
-    egui::Grid::new("ms_highlight").spacing(vec2(4.0, 4.0)).show(ui, |ui| {
-        for (index, highlight) in Highlight::ALL.iter().enumerate().skip(1) {
-            if let Some(color) = highlight.rgb() {
-                let (rect, response) = ui.allocate_exact_size(vec2(24.0, 24.0), egui::Sense::click());
-                ui.painter().rect_filled(rect.shrink(2.0), 2.0, crate::theme::c32(color));
-                if f.highlight == *highlight {
-                    ui.painter().rect_stroke(rect, 2.0, egui::Stroke::new(1.5, crate::theme::Tokens::get(ui.ctx()).accent), egui::StrokeKind::Inside);
-                }
-                if response.on_hover_text(highlight.name()).clicked() {
-                    f.highlight = *highlight;
-                }
-            }
-            if index % 8 == 0 {
-                ui.end_row();
-            }
-        }
-    });
+    if let Some(h) = crate::widgets::highlighters(ui, "ms_highlight", Some(f.highlight)) {
+        f.highlight = h;
+    }
 }
 
 fn area_page(app: &WordApp, ui: &mut Ui, f: &mut StyleForm) {
@@ -1432,7 +1421,8 @@ mod tests {
         let mut a = app();
         let mut f = StyleForm::read(&a, "Heading2").unwrap();
         let k = crate::options::unit().pt_per_unit();
-        f.left = 72.0 / k;
+        // Left 0.75" with Hanging 0.25": the hanging lines start at 1" (`w:left`), as in Word.
+        f.left = 54.0 / k;
         f.first = -18.0 / k;
         f.line_rule = "exactly".into();
         f.line = 20.0;

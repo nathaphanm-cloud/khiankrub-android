@@ -61,8 +61,8 @@ fun LicensesScreen(onBack: () -> Unit) {
     val context = LocalContext.current
     val versionName = remember(context) {
         runCatching {
-            context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "0.21.1"
-        }.getOrDefault("0.21.1")
+            context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "0.27.1"
+        }.getOrDefault("0.27.1")
     }
     val noticeText = remember(context) {
         runCatching { context.assets.open("notices/NOTICE.txt").bufferedReader().use { it.readText() } }

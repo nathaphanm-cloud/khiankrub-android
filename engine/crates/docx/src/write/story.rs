@@ -2,7 +2,7 @@
 
 use wordcraft_doc::effects::ShapeEffects;
 use wordcraft_doc::para::{AltText, Anchor, Float, NoteKind, ShapeKind, Wrap};
-use wordcraft_doc::props::{CharProps, PropChange, Rgb, TextColor};
+use wordcraft_doc::props::{CharProps, PropChange, Rgb, TabAlign, TabLeader, TextColor};
 use wordcraft_doc::section::{LineNumberRestart, NoteProps, SectionProps, SectionStart};
 use wordcraft_doc::table::Table;
 use wordcraft_doc::{Block, Blocks, InlineObject, Paragraph, RevisionKind};
@@ -18,6 +18,9 @@ const MAX_DEPTH: usize = 24;
 enum Piece<'a> {
     Text(String),
     Tab,
+    /// A tab that reaches the paragraph's right-margin stop: Word's alignment tab, right
+    /// aligned at the margin (`w:ptab`, ECMA-376 §17.3.3.23), with the stop's leader.
+    MarginTab(TabLeader),
     Br(Option<&'static str>),
     NbHyphen,
     SoftHyphen,
@@ -25,7 +28,40 @@ enum Piece<'a> {
     Obj(&'a InlineObject, usize),
 }
 
+/// `w:ptab`'s `w:leader` value.
+fn ptab_leader(l: TabLeader) -> &'static str {
+    match l {
+        TabLeader::None => "none",
+        TabLeader::Dot => "dot",
+        TabLeader::Hyphen | TabLeader::MiddleLine => "hyphen",
+        TabLeader::Underscore => "underscore",
+        TabLeader::MiddleDot => "middleDot",
+    }
+}
+
 impl Writer<'_> {
+    /// In a paragraph with a right-margin stop, the tab on each line that reaches it becomes an
+    /// alignment tab. Tabs fill the positioned stops in order, so a line's last tab goes to the
+    /// margin when the line has more tabs than positioned stops (bar stops take no tab).
+    fn margin_tabs(&self, p: &Paragraph, pieces: &mut [(Piece, &CharProps)]) {
+        let tabs = self.doc.styles.resolve_para(&p.props).tabs;
+        let Some(margin) = tabs.iter().find(|t| t.is_margin()) else { return };
+        let positioned = tabs.iter().filter(|t| !t.is_margin() && t.align != TabAlign::Bar).count();
+        let mut start = 0;
+        while start < pieces.len() {
+            let end = pieces.get(start..).and_then(|r| r.iter().position(|(pc, _)| matches!(pc, Piece::Br(_)))).map_or(pieces.len(), |k| start + k);
+            if let Some(line) = pieces.get_mut(start..end) {
+                let count = line.iter().filter(|(pc, _)| matches!(pc, Piece::Tab)).count();
+                if count > positioned
+                    && let Some((pc, _)) = line.iter_mut().rev().find(|(pc, _)| matches!(pc, Piece::Tab))
+                {
+                    *pc = Piece::MarginTab(margin.leader);
+                }
+            }
+            start = end + 1;
+        }
+    }
+
     /// Write a block list. `top` = body level (sections allowed).
     pub fn blocks(&mut self, w: &mut W, bl: &Blocks, rels: &mut PartRels, top: bool, depth: usize) {
         if depth > MAX_DEPTH {
@@ -286,6 +322,7 @@ impl Writer<'_> {
                 pieces.push((Piece::Text(buf), props));
             }
         }
+        self.margin_tabs(p, &mut pieces);
 
         let para_bidi = self.doc.styles.resolve_para(&p.props).bidi;
         let para_style = p.props.style.as_deref();
@@ -376,8 +413,6 @@ impl Writer<'_> {
         if clean_stale_thai_font_ea(&mut adj) {
             changed = true;
         }
-        // Only promote the paragraph mark to Thai CS when the paragraph contains Thai and ends
-        // with Thai (so English-ending lines like `(ภาษาอังกฤษ): ... Surgery` stay English at ¶).
         if has_thai && last_strong_script(&p.text) == Some(RunScript::Thai) {
             let eff = self.doc.styles.resolve_char(p.props.style.as_deref(), &p.mark);
             if adj.cs.is_none() {
@@ -397,11 +432,6 @@ impl Writer<'_> {
         changed.then_some(adj)
     }
 
-    /// Emit a contiguous slice of simple run pieces (`Text`, `Tab`, `Br`, hyphens) as one or more
-    /// `<w:r>` runs. In Thai documents, mixed Thai/Latin text is split cleanly at script boundaries
-    /// so Thai runs carry `<w:cs/>` + `<w:lang w:val="th-TH" w:bidi="th-TH"/>` (required by
-    /// `[MS-OI29500]` §17.3.2.20 for Microsoft Word Thai proofing, word-breaking, and
-    /// `thaiDistribute`) while Latin runs stay non-CS English (`en-US`).
     fn write_simple_run_pieces(
         &mut self,
         w: &mut W,
@@ -415,7 +445,6 @@ impl Writer<'_> {
             self.write_raw_run_pieces(w, slice, props, del);
             return;
         }
-        // Any RTL script char (Arabic/Hebrew) in the slice keeps the run completely untouched.
         let has_rtl_char = slice.iter().any(|(pc, _)| matches!(pc, Piece::Text(t) if t.chars().any(super::is_rtl_script_char)));
         if has_rtl_char {
             self.write_raw_run_pieces(w, slice, props, del);
@@ -425,6 +454,7 @@ impl Writer<'_> {
         enum SubPiece<'a> {
             Text(&'a str),
             Tab,
+            MarginTab(TabLeader),
             Br(Option<&'static str>),
             NbHyphen,
             SoftHyphen,
@@ -460,6 +490,10 @@ impl Writer<'_> {
                     let cur = segments.last().map(|(s, _)| *s).unwrap_or(RunScript::Other);
                     push_sub(&mut segments, cur, SubPiece::Tab);
                 }
+                Piece::MarginTab(l) => {
+                    let cur = segments.last().map(|(s, _)| *s).unwrap_or(RunScript::Other);
+                    push_sub(&mut segments, cur, SubPiece::MarginTab(*l));
+                }
                 Piece::Br(t) => {
                     let cur = segments.last().map(|(s, _)| *s).unwrap_or(RunScript::Other);
                     push_sub(&mut segments, cur, SubPiece::Br(*t));
@@ -476,15 +510,21 @@ impl Writer<'_> {
             }
         }
 
-        // If the slice has a single strong script (e.g. `[Tab, Text("สังกัด")]` or
-        // `[Text("2."), Tab, Text("ชื่อหัวหน้าโครงการวิจัย ")]`), merge leading `Other` pieces
-        // into that single run so we don't emit unnecessary empty/tab-only runs.
-        if (saw_thai ^ saw_latin) && segments.len() > 1 {
-            let target = if saw_thai { RunScript::Thai } else { RunScript::Latin };
-            let mut merged: Vec<SubPiece<'_>> = Vec::new();
-            for (_, items) in segments {
-                merged.extend(items);
-            }
+        if segments.is_empty() {
+            self.write_raw_run_pieces(w, slice, props, del);
+            return;
+        }
+
+        // If only one strong script appeared alongside neutral `Other` pieces, coalesce into one run.
+        if !(saw_thai && saw_latin) && segments.len() > 1 {
+            let target = if saw_thai {
+                RunScript::Thai
+            } else if saw_latin {
+                RunScript::Latin
+            } else {
+                RunScript::Other
+            };
+            let merged: Vec<SubPiece<'_>> = segments.into_iter().flat_map(|(_, v)| v).collect();
             segments = vec![(target, merged)];
         }
 
@@ -498,6 +538,13 @@ impl Writer<'_> {
                 match sp {
                     SubPiece::Text(t) if !t.is_empty() => w.leaf(if del { "w:delText" } else { "w:t" }, &[("xml:space", "preserve")], t),
                     SubPiece::Tab => w.empty("w:tab", &[]),
+                    SubPiece::MarginTab(l) => {
+                        let mut a = vec![("w:relativeTo", "margin"), ("w:alignment", "right"), ("w:leader", ptab_leader(l))];
+                        if l == TabLeader::MiddleLine {
+                            a.push(("kk:leader", "middleLine"));
+                        }
+                        w.empty("w:ptab", &a);
+                    }
                     SubPiece::Br(None) => w.empty("w:br", &[]),
                     SubPiece::Br(Some(t)) => w.empty("w:br", &[("w:type", t)]),
                     SubPiece::NbHyphen => w.empty("w:noBreakHyphen", &[]),
@@ -516,6 +563,13 @@ impl Writer<'_> {
             match pc {
                 Piece::Text(t) if !t.is_empty() => w.leaf(if del { "w:delText" } else { "w:t" }, &[("xml:space", "preserve")], t),
                 Piece::Tab => w.empty("w:tab", &[]),
+                Piece::MarginTab(l) => {
+                    let mut a = vec![("w:relativeTo", "margin"), ("w:alignment", "right"), ("w:leader", ptab_leader(*l))];
+                    if *l == TabLeader::MiddleLine {
+                        a.push(("kk:leader", "middleLine"));
+                    }
+                    w.empty("w:ptab", &a);
+                }
                 Piece::Br(None) => w.empty("w:br", &[]),
                 Piece::Br(Some(t)) => w.empty("w:br", &[("w:type", t)]),
                 Piece::NbHyphen => w.empty("w:noBreakHyphen", &[]),
@@ -565,9 +619,6 @@ impl Writer<'_> {
                 }
             }
             RunScript::Latin => {
-                // Pure Latin text split out of a mixed run (or typed right after a Thai run that
-                // carried `cs=true`/`lang=th-TH`) must stay non-CS English so Word spell-checks
-                // it with the English dictionary instead of Thai.
                 let had_thai_lang = matches!(adj.lang.as_deref(), Some("th") | Some("th-TH"));
                 if (was_split_mixed || had_thai_lang) && adj.cs == Some(true) {
                     adj.cs = None;
@@ -1375,7 +1426,12 @@ impl Writer<'_> {
         } else {
             let d = emu(float.dist.clamp(0.0, 1584.0));
             let (dt, db) = (emu(float.dist_top.clamp(0.0, 1584.0)), emu(float.dist_bottom.clamp(0.0, 1584.0)));
-            self.z += 1;
+            let z = if float.z > 0 {
+                float.z
+            } else {
+                self.z = self.z.saturating_add(1);
+                self.z
+            };
             let behind = if float.wrap == Wrap::BehindText { "1" } else { "0" };
             w.open(
                 "wp:anchor",
@@ -1385,7 +1441,7 @@ impl Writer<'_> {
                     ("distL", &d),
                     ("distR", &d),
                     ("simplePos", "0"),
-                    ("relativeHeight", &self.z.to_string()),
+                    ("relativeHeight", &z.to_string()),
                     ("behindDoc", behind),
                     ("locked", "0"),
                     ("layoutInCell", "1"),
@@ -1515,7 +1571,8 @@ impl Writer<'_> {
     fn watermark_headers(&mut self, s: &SectionProps) -> wordcraft_doc::section::HeaderSet {
         let mut set = s.headers;
         let linked = &mut self.linked_headers;
-        if self.doc.settings.watermark.as_ref().and_then(super::watermark::text).is_some() {
+        let marks = self.doc.settings.official_marks.as_ref().is_some_and(|m| !m.is_empty());
+        if marks || self.doc.settings.watermark.as_ref().is_some_and(super::watermark::present) {
             let id = self.wm_header;
             if set.default.or(linked.default).is_none() {
                 set.default = Some(id);
@@ -1576,7 +1633,14 @@ fn sectpr_body(w: &mut W, s: &SectionProps, fold: bool) {
             SectionStart::OddPage => "oddPage",
             SectionStart::NextColumn => "nextColumn",
         };
-        w.val("w:type", start);
+        let mut kind = vec![("w:val", start)];
+        if s.turned {
+            kind.push(("kk:turned", "1"));
+        }
+        if let Some(b) = s.turn_break {
+            kind.push(("kk:turnBreak", b.attr()));
+        }
+        w.empty("w:type", &kind);
         // Book fold: the model holds the page, the file the sheet it is folded from (two pages
         // side by side, landscape).
         let page_w = if fold { s.page_w * 2.0 } else { s.page_w };
@@ -2022,7 +2086,7 @@ fn is_thai_char(c: char) -> bool {
 }
 
 fn is_latin_letter(c: char) -> bool {
-    c.is_ascii_alphabetic() || ('\u{00C0}'..='\u{024F}').contains(&c) || ('\u{1E00}'..='\u{1EFF}').contains(&c)
+    c.is_ascii_alphabetic() || matches!(c, '\u{00C0}'..='\u{024F}')
 }
 
 fn is_opening_punct(c: char) -> bool {
@@ -2045,9 +2109,6 @@ fn last_strong_script(s: &str) -> Option<RunScript> {
     None
 }
 
-/// Split `s` at Thai ↔ Latin script boundaries so Microsoft Word receives dedicated `<w:cs/>`
-/// (`th-TH`) runs for Thai text and non-CS (`en-US`) runs for English text.
-/// Guaranteed: the concatenated slices equal `s` byte-for-byte.
 fn split_thai_latin_runs(s: &str) -> Vec<(RunScript, &str)> {
     if s.is_empty() {
         return Vec::new();
@@ -2098,15 +2159,12 @@ fn split_thai_latin_runs(s: &str) -> Vec<(RunScript, &str)> {
         if let Some(script) = cls {
             if script != cur {
                 let split_byte = if cur == RunScript::Thai && script == RunScript::Latin {
-                    // Attach opening brackets/quotes directly touching the Latin word (e.g. `(Proposal)`).
                     let mut b = idx;
                     while b > 0 && chars[b - 1].0 >= seg_start && is_opening_punct(chars[b - 1].1) {
                         b -= 1;
                     }
                     chars[b].0
                 } else {
-                    // Leaving Latin → Thai: keep closing punctuation directly touching the Latin word
-                    // (e.g. `(Active failures)`), and leave spaces/opening brackets for the Thai run.
                     let mut end_idx = last_strong_idx.map(|i| i + 1).unwrap_or(idx);
                     while end_idx < idx && is_closing_punct(chars[end_idx].1) {
                         end_idx += 1;
@@ -2132,8 +2190,6 @@ fn split_thai_latin_runs(s: &str) -> Vec<(RunScript, &str)> {
     out
 }
 
-/// Mirror Latin bold/italic/size/font into their complex-script twins when promoting a non-CS run
-/// to `<w:cs/>` so Microsoft Word never loses bold/italic/size/font on Thai text (WordCraft #4852).
 fn sync_cs_formatting(adj: &mut CharProps, orig: &CharProps, eff: &wordcraft_doc::resolve::ResolvedChar) {
     if adj.bold_cs.is_none() {
         if orig.bold.is_some() {
@@ -2165,11 +2221,6 @@ fn sync_cs_formatting(adj: &mut CharProps, orig: &CharProps, eff: &wordcraft_doc
     }
 }
 
-/// When a run carries a stale Thai font in `w:eastAsia` (e.g. `w:eastAsia="Sarabun"` left behind by
-/// Google Docs or a font change) that differs from its active `font_cs`/`font` (e.g. `"TH Sarabun New"`),
-/// align `w:eastAsia` to the active font so Word doesn't fall back to the mismatched font for
-/// ambiguous punctuation or embed unnecessary fonts. Genuine CJK and symbol fonts (e.g. `SimSun`,
-/// `Wingdings`) are left untouched.
 fn clean_stale_thai_font_ea(adj: &mut CharProps) -> bool {
     let Some(ea) = adj.font_ea.as_deref() else { return false };
     if !super::is_thai_font_name(ea) {

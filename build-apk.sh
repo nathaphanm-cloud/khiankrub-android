@@ -10,7 +10,8 @@ export PATH="$HOME/.cargo/bin:$JAVA_HOME/bin:$ANDROID_HOME/platform-tools:$PATH"
 echo "[1/5] Running Rust unit tests..."
 cargo test --manifest-path "$ROOT_DIR/engine/Cargo.toml" -p khiankrub-ffi
 cargo test --manifest-path "$ROOT_DIR/engine/Cargo.toml" -p wordcraft-layout highlight
-cargo test --manifest-path "$ROOT_DIR/engine/Cargo.toml" -p wordcraft-engine -- cmd::hf::tests cmd::page_number::tests
+cargo test --manifest-path "$ROOT_DIR/engine/Cargo.toml" -p krub-thai-find
+cargo test --manifest-path "$ROOT_DIR/engine/Cargo.toml" -p wordcraft-engine -- cmd::hf::tests cmd::page_number::tests cmd::stamps cmd::templates
 cargo test --manifest-path "$ROOT_DIR/engine/Cargo.toml" -p wordcraft-fonts fontdb::tests
 cargo test --manifest-path "$ROOT_DIR/engine/Cargo.toml" -p wordcraft-fonts word::tests
 cargo test --manifest-path "$ROOT_DIR/engine/Cargo.toml" -p wordcraft-docx --test thai_compat
@@ -50,26 +51,29 @@ stage_apk() {
   sync "${2}.tmp"
   mv -f "${2}.tmp" "$2"
 }
-rm -f "$ROOT_DIR/dist"/KhianKrub-0.21.1-v*.apk
+rm -f "$ROOT_DIR/dist"/KhianKrub-0.*-v*.apk "$ROOT_DIR/dist"/KhianKrub-0.*-android11-*.apk
 stage_apk "$ROOT_DIR/android/app/build/outputs/apk/release/app-arm64-v8a-release.apk" \
-  "$ROOT_DIR/dist/KhianKrub-0.21.1-v28-arm64-v8a.apk"
+  "$ROOT_DIR/dist/KhianKrub-0.27.1-v29-arm64-v8a.apk"
 stage_apk "$ROOT_DIR/android/app/build/outputs/apk/release/app-universal-release.apk" \
-  "$ROOT_DIR/dist/KhianKrub-0.21.1-android11-universal.apk"
+  "$ROOT_DIR/dist/KhianKrub-0.27.1-android11-universal.apk"
 stage_apk "$ROOT_DIR/android/app/build/outputs/apk/release/app-arm64-v8a-release.apk" \
-  "$ROOT_DIR/dist/KhianKrub-0.21.1-android11-arm64-v8a.apk"
+  "$ROOT_DIR/dist/KhianKrub-0.27.1-android11-arm64-v8a.apk"
 stage_apk "$ROOT_DIR/android/app/build/outputs/apk/release/app-armeabi-v7a-release.apk" \
-  "$ROOT_DIR/dist/KhianKrub-0.21.1-android11-armeabi-v7a.apk"
+  "$ROOT_DIR/dist/KhianKrub-0.27.1-android11-armeabi-v7a.apk"
 stage_apk "$ROOT_DIR/android/app/build/outputs/apk/release/app-x86_64-release.apk" \
-  "$ROOT_DIR/dist/KhianKrub-0.21.1-android11-x86_64.apk"
+  "$ROOT_DIR/dist/KhianKrub-0.27.1-android11-x86_64.apk"
 
 (
   cd "$ROOT_DIR/dist"
-  sha256sum KhianKrub-0.21.1-*.apk > SHA256SUMS.txt
+  sha256sum KhianKrub-0.27.1-*.apk > SHA256SUMS.txt
 )
 
-APKSIGNER="$ANDROID_HOME/build-tools/35.0.0/apksigner"
+APKSIGNER="$ANDROID_HOME/build-tools/36.0.0/apksigner"
+if [ ! -x "$APKSIGNER" ]; then
+  APKSIGNER="$ANDROID_HOME/build-tools/35.0.0/apksigner"
+fi
 if [ -x "$APKSIGNER" ]; then
-  for apk in "$ROOT_DIR/dist"/KhianKrub-0.21.1-android11-*.apk; do
+  for apk in "$ROOT_DIR/dist"/KhianKrub-0.27.1-android11-*.apk; do
     echo "Verifying $apk ..."
     "$APKSIGNER" verify --verbose "$apk" | grep -E "Verifies|Verified using v2 scheme"
   done

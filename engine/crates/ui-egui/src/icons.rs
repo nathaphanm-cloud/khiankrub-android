@@ -9,6 +9,9 @@ pub fn paint(p: &Painter, r: Rect, name: &str, c: Color32, _accent: Color32) {
 }
 
 fn paint_ink(p: &Painter, r: Rect, name: &str, c: Color32) {
+    if name == "rotatePage" {
+        return rotate_page(p, r, c);
+    }
     if clipboard_pilot::paint(p, r, name, c) {
         return;
     }
@@ -18,6 +21,33 @@ fn paint_ink(p: &Painter, r: Rect, name: &str, c: Color32) {
     // Arabic Digits' red cross goes grey with the rest of a disabled icon.
     let flat = c == Color32::WHITE || (name == "arabicDigits" && c == crate::theme::Tokens::get(p.ctx()).text_disabled);
     krub_icons::paint_named(p, r, name, c, flat, false);
+}
+
+/// Rotate This Page, our own drawing on a 24-unit grid: an upright page behind, the same page lying
+/// down in front, and the arrow of the turn.
+fn rotate_page(p: &Painter, r: Rect, ink: Color32) {
+    let size = r.width().min(r.height());
+    if !size.is_finite() || size <= 0.5 || !r.center().is_finite() {
+        return;
+    }
+    let k = size / 24.0;
+    let at = |x: f32, y: f32| r.center() + egui::vec2(x - 12.0, y - 12.0) * k;
+    let line = egui::Stroke::new((1.6 * k).max(0.9), ink);
+    let accent = if krub_icons::tabler_colour::enabled(p.ctx()) && ink != crate::theme::Tokens::get(p.ctx()).text_disabled {
+        crate::theme::PAGE_MARK_EDGE
+    } else {
+        ink
+    };
+    // The page lying down, whole; the upright one behind it stops where it is covered.
+    let flat = Rect::from_min_max(at(7.5, 12.5), at(21.5, 21.5));
+    p.rect_stroke(flat, 1.6 * k, line, egui::StrokeKind::Middle);
+    p.line(vec![at(4.7, 18.5), at(4.0, 18.5), at(2.5, 17.0), at(2.5, 4.0), at(4.0, 2.5), at(10.0, 2.5), at(11.5, 4.0), at(11.5, 9.7)], line);
+    // A quarter turn, from the top of one to the top of the other.
+    let turn = egui::Stroke::new(line.width, accent);
+    let arc: Vec<_> =
+        (0..=8).map(|i| (i as f32 / 8.0 * std::f32::consts::FRAC_PI_2).sin_cos()).map(|(s, c)| at(14.5 + 4.0 * s, 8.0 - 4.0 * c)).collect();
+    p.line(arc, turn);
+    p.line(vec![at(16.2, 6.9), at(18.5, 9.2), at(20.8, 6.9)], turn);
 }
 
 /// Original Home ribbon artwork on a 24-unit grid, drawn at the requested display size.
@@ -74,16 +104,23 @@ pub(crate) mod home_menu {
         let scale = size / 24.0;
         let origin = r.center() - vec2(size, size) * 0.5;
         let pt = |x: f32, y: f32| origin + vec2(x, y) * scale;
-        let solid = Stroke::new((1.45 * scale).max(0.85), ink);
-        let guide = Stroke::new((1.0 * scale).max(0.8), ink.gamma_multiply(0.42));
-        let edge = |a: (f32, f32), b: (f32, f32), selected: bool| {
-            let points = [pt(a.0, a.1), pt(b.0, b.1)];
-            if selected {
-                p.line_segment(points, solid);
-            } else {
-                p.line_segment(points, guide);
-            }
+        let dark = p.ctx().theme() == egui::Theme::Dark;
+        let disabled = ink == crate::theme::Tokens::get(p.ctx()).text_disabled;
+        let w = (1.8 * scale).max(1.4);
+        let active_col = if disabled {
+            ink
+        } else if dark {
+            Color32::from_rgb(0x7A, 0xA7, 0xFF)
+        } else {
+            crate::theme::BAND_NAVY
         };
+        let guide_col = if disabled {
+            ink.gamma_multiply(0.45)
+        } else {
+            crate::theme::BAND_GOLD.gamma_multiply(if dark { 0.45 } else { 0.55 })
+        };
+        let solid = Stroke::new(w, active_col);
+        let guide = Stroke::new(w, guide_col);
         if kind == "hline" {
             for y in [5.0, 8.0, 16.0, 19.0] {
                 p.line_segment([pt(5.0, y), pt(19.0, y)], guide);
@@ -93,17 +130,29 @@ pub(crate) mod home_menu {
         }
         let outer = matches!(kind, "all" | "outside");
         let inner = matches!(kind, "all" | "inside");
-        edge((4.0, 4.0), (20.0, 4.0), outer || kind == "top");
-        edge((4.0, 20.0), (20.0, 20.0), outer || kind == "bottom");
-        edge((4.0, 4.0), (4.0, 20.0), outer || kind == "left");
-        edge((20.0, 4.0), (20.0, 20.0), outer || kind == "right");
-        edge((4.0, 12.0), (20.0, 12.0), inner || kind == "insideH");
-        edge((12.0, 4.0), (12.0, 20.0), inner || kind == "insideV");
+        let edges = [
+            ((4.0, 4.0), (20.0, 4.0), outer || kind == "top"),
+            ((4.0, 20.0), (20.0, 20.0), outer || kind == "bottom"),
+            ((4.0, 4.0), (4.0, 20.0), outer || kind == "left"),
+            ((20.0, 4.0), (20.0, 20.0), outer || kind == "right"),
+            ((4.0, 12.0), (20.0, 12.0), inner || kind == "insideH"),
+            ((12.0, 4.0), (12.0, 20.0), inner || kind == "insideV"),
+        ];
+        for (a, b, selected) in edges {
+            if !selected {
+                p.line_segment([pt(a.0, a.1), pt(b.0, b.1)], guide);
+            }
+        }
+        for (a, b, selected) in edges {
+            if selected {
+                p.line_segment([pt(a.0, a.1), pt(b.0, b.1)], solid);
+            }
+        }
         if kind == "diagDown" {
-            edge((4.0, 4.0), (20.0, 20.0), true);
+            p.line_segment([pt(4.0, 4.0), pt(20.0, 20.0)], solid);
         }
         if kind == "diagUp" {
-            edge((4.0, 20.0), (20.0, 4.0), true);
+            p.line_segment([pt(4.0, 20.0), pt(20.0, 4.0)], solid);
         }
         true
     }

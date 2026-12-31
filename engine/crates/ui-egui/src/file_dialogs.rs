@@ -23,8 +23,11 @@ pub enum FileDialogRequest {
     /// Pick a file to open; `purpose` says what for (`document`, `picture`, `recipients`, `font`), as for
     /// `pick_open`.
     Open { purpose: String },
-    /// Pick a path to save to, given a suggested file name.
-    Save { name: String },
+    /// Pick a path to save to, given a suggested file name. `dir` is the folder the dialog opens
+    /// in: the document's own folder once it has been saved, otherwise the folder last used in a
+    /// file dialog. `None` leaves it to the system, which remembers the app's last folder.
+    /// Callers pass `None`; [`WordApp::ask_file`] fills it in.
+    Save { name: String, dir: Option<String> },
 }
 
 /// The host's answer to a [`FileDialogRequest`]: the picked path, `Ok(None)` when the user
@@ -41,7 +44,10 @@ pub fn open_filters(purpose: &str) -> &'static [(&'static str, &'static [&'stati
     match purpose {
         "picture" => &[("Pictures", PICTURES)],
         "font" => &[("Fonts", wordcraft_fonts::FONT_FILE_EXTS)],
+        "stamps" => &[("KhianKrub stamps", &[wordcraft_engine::cmd::stamps::FILE_EXT]), ("All files", &["*"])],
         "recipients" => &[("Recipient lists", wordcraft_engine::cmd::mailings::RECIPIENT_EXTENSIONS), ("All files", &["*"])],
+        // A system dialog picks the folder itself; the built-in browser picks a file in it.
+        "folder" => &[("All files", &["*"])],
         _ => &[("Documents", DOCUMENTS), ("Word document", &["docx"]), ("All files", &["*"])],
     }
 }
@@ -64,11 +70,19 @@ pub(crate) enum AfterPick {
     Font,
     /// Save as Picture: write the selected picture there.
     SavePicture,
+    /// Write these bytes there (Insert › QR Code › Save as File, QR.1).
+    SaveBytes { bytes: Vec<u8> },
     /// Hand the picked path to the open dialog (`WordApp::dialog_pick`): Templates and Add-ins,
     /// Organizer (#377).
     ForDialog,
     /// Put the picked document into the Compare dialog (original or revised, #412).
     ComparePath { revised: bool },
+    /// Make the picked folder the one new documents are saved to (File › Options › Save, SAVEDIR.2).
+    SaveFolder,
+    /// Add the stamps in the picked .krubstamp file (Insert › Stamp › Import Stamps…, STAMP.2).
+    Stamps,
+    /// Insert the body of the picked document at the caret (Insert › Text › Text from File).
+    TextFromFile,
 }
 
 /// What to do once Save As has written the document.
@@ -126,6 +140,10 @@ impl WordApp {
             self.status(tl!("A file dialog is already open."));
             return Asked::Busy;
         }
+        let req = match req {
+            FileDialogRequest::Save { name, dir: None } => FileDialogRequest::Save { name, dir: self.save_dialog_dir() },
+            req => req,
+        };
         if let Some(show) = &self.services.file_dialog {
             let rx = show(req.clone());
             self.file_dialog = Some(PendingDialog { rx, req, after });
@@ -134,7 +152,7 @@ impl WordApp {
         }
         let picked = match &req {
             FileDialogRequest::Open { purpose } => self.services.pick_open.as_ref().and_then(|f| f(purpose)),
-            FileDialogRequest::Save { name } => self.services.pick_save.as_ref().and_then(|f| f(name)),
+            FileDialogRequest::Save { name, .. } => self.services.pick_save.as_ref().and_then(|f| f(name)),
         };
         Asked::Done(self.finish_pick(after, picked))
     }
@@ -180,8 +198,40 @@ impl WordApp {
         Some(self.finish_pick(after, None))
     }
 
+    /// The folder Save As, Export and the other save dialogs open in: the document's own folder
+    /// once it has a path (Word does the same), otherwise the folder chosen for new documents in
+    /// File › Options › Save (SAVEDIR.2), otherwise the folder last used for a document in a file
+    /// dialog this session. `None` when none is known or the folder is gone; the system dialog
+    /// then opens where the app last saved.
+    pub(crate) fn save_dialog_dir(&self) -> Option<String> {
+        let own = self.session.path.as_deref().and_then(std::path::Path::parent);
+        let chosen = self.session.prefs.save_folder.as_deref().map(std::path::Path::new);
+        own.into_iter()
+            .chain(chosen)
+            .chain(self.last_dialog_dir.as_deref())
+            .find(|d| !d.as_os_str().is_empty() && d.is_dir())
+            .map(|d| d.to_string_lossy().into_owned())
+    }
+
     /// Do what the dialog was for with the picked path (`None`: the user cancelled).
     pub(crate) fn finish_pick(&mut self, after: AfterPick, picked: Option<String>) -> Result<Value, String> {
+        // Remember the folder of a document opened or anything saved, for the next new document's
+        // Save As. Pictures, fonts and recipient lists usually live elsewhere.
+        let remember = !matches!(
+            after,
+            AfterPick::Picture
+                | AfterPick::Font
+                | AfterPick::Recipients
+                | AfterPick::ForDialog
+                | AfterPick::ComparePath { .. }
+                | AfterPick::SaveFolder
+                | AfterPick::Stamps
+                | AfterPick::TextFromFile
+        );
+        if let Some(dir) = picked.as_deref().filter(|_| remember).and_then(|p| std::path::Path::new(p).parent()).filter(|d| !d.as_os_str().is_empty())
+        {
+            self.last_dialog_dir = Some(dir.to_path_buf());
+        }
         match after {
             AfterPick::OpenDocument => {
                 let Some(path) = picked else { return Ok(json!({"cancelled": true})) };
@@ -192,6 +242,8 @@ impl WordApp {
             AfterPick::Picture => {
                 let Some(path) = picked else {
                     self.change_picture_target = None;
+                    self.watermark_picture_pending = false;
+                    self.qr_logo_pending = false;
                     return Ok(json!({"cancelled": true}));
                 };
                 self.insert_or_change_picture(json!({"path": path}))
@@ -199,6 +251,10 @@ impl WordApp {
             AfterPick::SavePicture => {
                 let Some(path) = picked else { return Ok(json!({"cancelled": true})) };
                 self.run("picture.save", json!({"path": path}))
+            }
+            AfterPick::SaveBytes { bytes } => {
+                let Some(path) = picked else { return Ok(json!({"cancelled": true})) };
+                crate::qr::write(&path, &bytes)
             }
             AfterPick::Font => {
                 let Some(path) = picked else { return Ok(json!({"cancelled": true})) };
@@ -213,6 +269,23 @@ impl WordApp {
             AfterPick::Recipients => {
                 let Some(path) = picked else { return Ok(json!({"cancelled": true})) };
                 self.load_recipients(json!({"path": path}))
+            }
+            AfterPick::Stamps => {
+                let Some(path) = picked else { return Ok(json!({"cancelled": true})) };
+                let r = self.run("stamp.import", json!({"path": path}));
+                self.report_stamp_import(&r);
+                r
+            }
+            AfterPick::TextFromFile => {
+                let Some(path) = picked else { return Ok(json!({"cancelled": true})) };
+                self.run("insert.textFromFile", json!({"path": path}))
+            }
+            AfterPick::SaveFolder => {
+                let Some(path) = picked else { return Ok(json!({"cancelled": true})) };
+                let path = std::path::Path::new(&path);
+                let dir = if path.is_dir() { Some(path) } else { path.parent() };
+                let dir = dir.map(|d| d.to_string_lossy().into_owned()).unwrap_or_default();
+                self.run("file.options", json!({"saveFolder": dir}))
             }
             AfterPick::ComparePath { revised } => {
                 let Some(path) = picked else { return Ok(json!({"cancelled": true})) };
@@ -286,14 +359,14 @@ impl WordApp {
     /// Ask where to save, save there, then do `after`.
     pub(crate) fn save_as(&mut self, after: AfterSave) -> Asked {
         let name = self.default_save_name();
-        self.ask_file(FileDialogRequest::Save { name }, AfterPick::SaveAs(after))
+        self.ask_file(FileDialogRequest::Save { name, dir: None }, AfterPick::SaveAs(after))
     }
 
     /// File › Export: ask where to save a copy in this format, then write it.
     pub(crate) fn export_dialog(&mut self, ext: &str) {
         let file_ext = if ext == crate::print_page::EXPORT_WORD_2003 { "xml" } else { ext };
         let name = format!("{}.{file_ext}", self.title_stem());
-        let _ = self.ask_file(FileDialogRequest::Save { name }, AfterPick::Export { ext: ext.to_string() });
+        let _ = self.ask_file(FileDialogRequest::Save { name, dir: None }, AfterPick::Export { ext: ext.to_string() });
     }
 
     /// File › Print › Save these pages as PDF: ask where, then write the pages the print
@@ -301,7 +374,7 @@ impl WordApp {
     pub(crate) fn print_pdf_dialog(&mut self) {
         let name = format!("{}.pdf", self.title_stem());
         let settings = self.ui.print.params();
-        let _ = self.ask_file(FileDialogRequest::Save { name }, AfterPick::PrintPdf { settings });
+        let _ = self.ask_file(FileDialogRequest::Save { name, dir: None }, AfterPick::PrintPdf { settings });
     }
 
     pub(crate) fn open_dialog(&mut self) {
@@ -310,6 +383,11 @@ impl WordApp {
             return;
         }
         let _ = self.ask_file(FileDialogRequest::Open { purpose: "document".into() }, AfterPick::OpenDocument);
+    }
+
+    /// File › Options › Save › Choose Folder…: pick the folder new documents are saved to.
+    pub(crate) fn pick_save_folder(&mut self) {
+        let _ = self.ask_file(FileDialogRequest::Open { purpose: "folder".into() }, AfterPick::SaveFolder);
     }
 
     pub(crate) fn pick_picture(&mut self) {
@@ -404,7 +482,7 @@ mod tests {
         typed(&mut a);
         a.save_as_dialog();
         assert!(a.file_dialog_open());
-        assert_eq!(shown.borrow()[0].0, FileDialogRequest::Save { name: "Document1.docx".into() });
+        assert_eq!(shown.borrow()[0].0, FileDialogRequest::Save { name: "Document1.docx".into(), dir: None });
         let ctx = egui::Context::default();
         let frame = |a: &mut WordApp| ctx.run_ui(egui::RawInput::default(), |ui| a.logic(ui.ctx())).drop_without_applying_deltas();
         frame(&mut a);
@@ -442,7 +520,49 @@ mod tests {
         let r = a.run("file.saveAs", json!({})).unwrap();
         assert_eq!(r, json!({"saved": false}));
         assert!(a.file_dialog_open(), "F12's saveAs request opens the dialog");
-        assert_eq!(shown.borrow()[0].0, FileDialogRequest::Save { name: "two.docx".into() });
+        let sub = dir.join("sub").to_string_lossy().into_owned();
+        assert_eq!(shown.borrow()[0].0, FileDialogRequest::Save { name: "two.docx".into(), dir: Some(sub) });
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Save As opens in the document's own folder with its name filled in (a user's report on
+    /// macOS: the dialog started elsewhere and they had to find the folder again every time). A new
+    /// document's Save As opens in the folder last used; Export and Save as PDF do the same.
+    #[test]
+    fn save_dialogs_open_in_the_documents_folder() {
+        let dir = scratch("folder");
+        let elsewhere = dir.join("elsewhere");
+        std::fs::create_dir_all(&elsewhere).unwrap();
+        let opened = elsewhere.join("letter.docx");
+        Session::new(wordcraft_doc::Document::from_text("x")).run("file.save", &json!({"path": opened.to_string_lossy()})).unwrap();
+        let folder = elsewhere.to_string_lossy().into_owned();
+        let (mut a, shown) = async_app();
+
+        a.save_as_dialog();
+        assert_eq!(
+            shown.borrow()[0].0,
+            FileDialogRequest::Save { name: "Document1.docx".into(), dir: None },
+            "nothing known yet: the system decides"
+        );
+        answer(&shown, None);
+        a.poll_file_dialog();
+
+        a.run("file.open", json!({"path": opened.to_string_lossy()})).unwrap();
+        a.save_as_dialog();
+        assert_eq!(shown.borrow()[0].0, FileDialogRequest::Save { name: "letter.docx".into(), dir: Some(folder.clone()) });
+        answer(&shown, None);
+        a.poll_file_dialog();
+        a.export_dialog("pdf");
+        assert_eq!(shown.borrow()[0].0, FileDialogRequest::Save { name: "letter.pdf".into(), dir: Some(folder.clone()) });
+        answer(&shown, Some(&elsewhere.join("letter.pdf").to_string_lossy()));
+        a.poll_file_dialog();
+
+        // A new document has no folder of its own: the one last used.
+        a.run("file.new", json!({})).unwrap();
+        assert!(a.session.path.is_none());
+        a.save_as_dialog();
+        let FileDialogRequest::Save { dir: new_dir, .. } = &shown.borrow()[0].0 else { panic!("a save dialog") };
+        assert_eq!(new_dir.as_deref(), Some(folder.as_str()));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -506,6 +626,49 @@ mod tests {
         a.poll_file_dialog();
         assert!(a.quit_requested, "closed once saved");
         assert!(saved_text(&path).contains(UNSAVED));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// SAVEDIR.2: the folder chosen in File › Options › Save (picked in a folder dialog) is where
+    /// a new document's Save As opens, before the folder last used; a saved document still opens in
+    /// its own folder.
+    #[test]
+    fn a_chosen_save_folder_is_used_for_new_documents() {
+        let dir = scratch("chosen");
+        let (chosen, other) = (dir.join("chosen"), dir.join("other"));
+        std::fs::create_dir_all(&chosen).unwrap();
+        std::fs::create_dir_all(&other).unwrap();
+        let (mut a, shown) = async_app();
+        a.save_as_dialog();
+        answer(&shown, Some(&other.join("first.docx").to_string_lossy()));
+        a.poll_file_dialog();
+        a.run("file.new", json!({})).unwrap();
+
+        a.pick_save_folder();
+        assert_eq!(shown.borrow()[0].0, FileDialogRequest::Open { purpose: "folder".into() });
+        answer(&shown, Some(&chosen.to_string_lossy()));
+        a.poll_file_dialog();
+        assert_eq!(a.session.prefs.save_folder.as_deref(), Some(chosen.to_string_lossy().as_ref()));
+
+        a.save_as_dialog();
+        let dir_of = |shown: &Shown| match &shown.borrow()[0].0 {
+            FileDialogRequest::Save { dir, .. } => dir.clone(),
+            other => panic!("a save dialog, not {other:?}"),
+        };
+        assert_eq!(dir_of(&shown), Some(chosen.to_string_lossy().into_owned()), "the chosen folder, not the last used");
+        answer(&shown, None);
+        a.poll_file_dialog();
+
+        a.run("file.open", json!({"path": other.join("first.docx").to_string_lossy()})).unwrap();
+        a.save_as_dialog();
+        assert_eq!(dir_of(&shown), Some(other.to_string_lossy().into_owned()), "a saved document keeps its own folder");
+        answer(&shown, None);
+        a.poll_file_dialog();
+
+        a.run("file.options", json!({"saveFolder": "auto"})).unwrap();
+        a.run("file.new", json!({})).unwrap();
+        a.save_as_dialog();
+        assert_eq!(dir_of(&shown), Some(other.to_string_lossy().into_owned()), "back to the folder last used");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

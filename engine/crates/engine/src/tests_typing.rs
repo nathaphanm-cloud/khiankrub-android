@@ -1321,6 +1321,78 @@ fn tab_indents_a_reverse_selected_thai_paragraph_and_undo_restores_it() {
     assert_eq!(s.doc.para_at(&s.sel.focus).unwrap().props.indent_left, None);
 }
 
+/// Feedback (KhianKrub 0.24.0, Windows): Tab at the start of a typed paragraph must move the
+/// ruler's first-line marker with the text, by one default tab (1.27 cm), as in Word's "Set
+/// left- and first-indent with tabs and backspaces"; a second Tab moves the left indent; each
+/// Backspace takes one step back; undo restores it.
+#[test]
+fn tab_at_the_start_of_a_typed_paragraph_indents_it_and_backspace_undoes_it() {
+    let mut s = typed("ทดสอบ Hello");
+    run(&mut s, "caret.home", json!({}));
+    let at = Pos::body(0, 0);
+    let indents = |s: &Session| {
+        let p = s.doc.para_at(&at).unwrap();
+        (p.props.indent_left.unwrap_or(0.0), p.props.indent_first.unwrap_or(0.0))
+    };
+    run(&mut s, "text.tab", json!({}));
+    assert_eq!(paras(&s), vec![para("ทดสอบ Hello", None)], "no tab character");
+    assert_eq!(indents(&s), (0.0, 36.0), "first-line indent of one default tab");
+    assert_eq!(s.sel.focus.off, 0);
+    run(&mut s, "text.tab", json!({}));
+    assert_eq!(indents(&s), (36.0, 36.0), "the second Tab moves the left indent");
+    run(&mut s, "text.backspace", json!({}));
+    assert_eq!(indents(&s), (36.0, 0.0), "Backspace takes the first-line indent first");
+    run(&mut s, "text.backspace", json!({}));
+    assert_eq!(indents(&s), (0.0, 0.0), "then the left indent");
+    assert_eq!(paras(&s), vec![para("ทดสอบ Hello", None)]);
+    run(&mut s, "edit.undo", json!({}));
+    assert_eq!(indents(&s), (36.0, 0.0));
+}
+
+#[test]
+fn tab_in_an_empty_paragraph_or_mid_text_still_types_a_tab() {
+    let mut s = typed("\tA");
+    assert_eq!(paras(&s), vec![para("\tA", None)], "an empty paragraph gets a tab character");
+    let mut s2 = typed("AB");
+    run(&mut s2, "caret.left", json!({}));
+    run(&mut s2, "text.tab", json!({}));
+    assert_eq!(paras(&s2), vec![para("A\tB", None)]);
+    run(&mut s, "caret.home", json!({}));
+    run(&mut s, "text.tab", json!({}));
+    assert_eq!(paras(&s), vec![para("\t\tA", None)], "a paragraph that starts with a tab keeps typing tabs");
+}
+
+#[test]
+fn tab_at_the_start_goes_to_the_paragraphs_own_tab_stop() {
+    let mut s = typed("Hello");
+    s.doc.para_mut(StoryRef::Body, &wordcraft_doc::Path::top(0)).unwrap().props.tabs = Some(vec![wordcraft_doc::props::TabStop {
+        pos: 20.0,
+        align: wordcraft_doc::props::TabAlign::Left,
+        leader: wordcraft_doc::props::TabLeader::None,
+    }]);
+    run(&mut s, "caret.home", json!({}));
+    run(&mut s, "text.tab", json!({}));
+    assert_eq!(s.doc.para_at(&Pos::body(0, 0)).unwrap().props.indent_first, Some(20.0));
+}
+
+/// Feedback: Ctrl+Tab types a tab character in a table cell (Tab moves to the next cell), as in
+/// Word; it also types one at the start of a paragraph, where Tab indents.
+#[test]
+fn ctrl_tab_types_a_tab_in_a_table_cell_and_at_a_paragraph_start() {
+    let mut s = s();
+    run(&mut s, "insert.table", json!({"rows": 1, "cols": 2}));
+    let cell = s.sel.focus.clone();
+    run(&mut s, "text.insertTab", json!({}));
+    run(&mut s, "text.insert", json!({"text": "ย่อหน้า"}));
+    assert_eq!(s.sel.focus.path, cell.path, "still in the first cell");
+    assert_eq!(s.doc.para_at(&cell).unwrap().plain_text(), "\tย่อหน้า");
+    let mut s = typed("Hello");
+    run(&mut s, "caret.home", json!({}));
+    run(&mut s, "text.insertTab", json!({}));
+    assert_eq!(paras(&s), vec![para("\tHello", None)]);
+    assert_eq!(s.registry.get("text.insertTab").map(|c| c.shortcut), Some("Mod+Tab / Ctrl+Tab / Alt+Tab"));
+}
+
 #[test]
 fn delete_empty_paragraph_preserves_following_heading() {
     let mut s = Session::new(wordcraft_doc::Document::from_text("\nHeading"));
@@ -1371,6 +1443,29 @@ fn type_thai_digits_when_the_font_has_them() {
     // Typed letters and spaces are untouched; raw typing (a paste of one char) keeps its digit.
     run(&mut s, "text.insert", json!({"text": "5", "raw": true}));
     assert_eq!(s.doc.plain_text(StoryRef::Body), "No 1 ๒๐5");
+}
+
+/// The Type Thai Digits toggle beside the Thai Digits button (owner, 2026-12-05): it flips the
+/// same switch as the AutoCorrect option, so typed digits go in as Thai until it is clicked off.
+#[test]
+fn the_type_thai_digits_toggle_switches_typing() {
+    let mut s = s();
+    run(&mut s, "format.font", json!({"name": "Sarabun"}));
+    assert_eq!(s.run("format.typeThaiDigits", &json!({})).unwrap()["value"], true);
+    assert!(s.prefs.autocorrect.thai_digits, "the AutoCorrect option follows the toggle");
+    for key in ["2", "5", "6", "9"] {
+        run(&mut s, "text.insert", json!({"text": key}));
+    }
+    assert_eq!(s.doc.plain_text(StoryRef::Body), "๒๕๖๙");
+    assert_eq!(s.run("format.typeThaiDigits", &json!({})).unwrap()["value"], false);
+    run(&mut s, "text.insert", json!({"text": "1"}));
+    assert_eq!(s.doc.plain_text(StoryRef::Body), "๒๕๖๙1");
+    // An explicit value sets rather than toggles.
+    run(&mut s, "format.typeThaiDigits", json!({"value": false}));
+    assert!(!s.prefs.autocorrect.thai_digits);
+    run(&mut s, "format.typeThaiDigits", json!({"value": true}));
+    run(&mut s, "format.typeThaiDigits", json!({"value": true}));
+    assert!(s.prefs.autocorrect.thai_digits);
 }
 
 /// #6788: Enter in a paragraph with a drop cap makes a normal paragraph; only the first keeps
@@ -1448,4 +1543,166 @@ fn next_page_section_break_leaves_an_empty_paragraph_to_type_into() {
     run(&mut s, "layout.break", json!({"kind": "nextPage"}));
     assert_eq!(sect_paras(&s), vec![("one".into(), true), ("".into(), false)]);
     assert_eq!(s.sel.focus.path.last(), 1);
+}
+
+/// `One`, a picture, `Two`, with the picture selected (a click on it).
+#[cfg(not(target_arch = "wasm32"))]
+fn picture_between_paragraphs() -> Session {
+    let mut s = s();
+    typ(&mut s, "One\n");
+    run(&mut s, "insert.picture", json!({"data": crate::cmd::insert::base64_encode(&crate::tests::tiny_png()), "width": 50}));
+    typ(&mut s, "\nTwo");
+    let pic = Pos::body(1, 0);
+    let end = Pos { off: pic.off + wordcraft_doc::para::OBJ.len_utf8(), ..pic.clone() };
+    run(&mut s, "select.range", json!({"anchor": pic, "focus": end}));
+    assert!(crate::cmd::objects::object_selection(&s).is_some(), "the picture is selected");
+    s
+}
+
+/// Enter on a selected picture does nothing (it used to replace the picture with an empty
+/// paragraph); a line, page or column break goes in front of it and the picture stays selected,
+/// as in Word (upstream WordCraft #4126).
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_selected_picture_survives_enter_and_breaks() {
+    let mut s = picture_between_paragraphs();
+    let before = s.doc.body.len();
+    run(&mut s, "text.newParagraph", json!({}));
+    assert_eq!(s.doc.body.len(), before, "Enter adds no paragraph");
+    assert!(crate::cmd::objects::object_selection(&s).is_some(), "the picture is still there and selected");
+
+    for (id, brk) in [("text.lineBreak", '\n'), ("text.columnBreak", wordcraft_doc::para::COLUMN_BREAK)] {
+        let mut s = picture_between_paragraphs();
+        run(&mut s, id, json!({}));
+        let para = s.doc.para_at(&Pos::body(1, 0)).unwrap();
+        assert!(para.text.starts_with(brk), "{id}: the break is in front of the picture: {:?}", para.text);
+        let (at, _) = crate::cmd::objects::object_selection(&s).unwrap_or_else(|| panic!("{id}: the picture stays selected"));
+        assert_eq!(at.off, brk.len_utf8(), "{id}");
+    }
+
+    let mut s = picture_between_paragraphs();
+    run(&mut s, "text.pageBreak", json!({}));
+    assert!(crate::cmd::objects::object_selection(&s).is_some(), "Page Break keeps the picture, selected");
+}
+
+/// The x and y offsets of the drawings in the picture's paragraph, in order.
+#[cfg(not(target_arch = "wasm32"))]
+fn picture_offsets(s: &Session) -> Vec<(f32, f32)> {
+    let p = s.doc.para_at(&Pos::body(1, 0)).expect("the picture's paragraph");
+    p.object_offsets().into_iter().filter_map(|o| p.object_at(o)?.frame().map(|(_, _, f)| (f.x, f.y))).collect()
+}
+
+/// A floating picture (In Front of Text, Behind Text, Square) copied and pasted while selected:
+/// the original stays, the copy lands a step down and right and is selected, and pasting again
+/// steps again, as in Word. An inline picture pastes as before.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn pasted_floating_pictures_step_clear_of_the_original() {
+    let step = crate::cmd::paste::FLOAT_PASTE_STEP;
+    let obj = wordcraft_doc::para::OBJ.len_utf8();
+    for wrap in ["inFrontOfText", "behindText", "square"] {
+        let mut s = picture_between_paragraphs();
+        run(&mut s, "arrange.wrap", json!({"wrap": wrap}));
+        run(&mut s, "edit.copy", json!({}));
+        let [(x, y)] = picture_offsets(&s)[..] else { panic!("{wrap}: one picture") };
+        run(&mut s, "edit.paste", json!({}));
+        assert_eq!(picture_offsets(&s), vec![(x, y), (x + step, y + step)], "{wrap}: the original stays, the copy steps");
+        let (at, o) = crate::cmd::objects::object_selection(&s).unwrap_or_else(|| panic!("{wrap}: the copy is selected"));
+        assert_eq!(at.off, obj, "{wrap}: the copy (after the original) is the one selected");
+        assert!(o.is_floating(), "{wrap}: the copy floats");
+        run(&mut s, "edit.paste", json!({}));
+        assert_eq!(picture_offsets(&s), vec![(x, y), (x + step, y + step), (x + 2.0 * step, y + 2.0 * step)], "{wrap}: pasting again steps again");
+    }
+    let mut s = picture_between_paragraphs();
+    run(&mut s, "edit.copy", json!({}));
+    let before = picture_offsets(&s);
+    run(&mut s, "edit.paste", json!({}));
+    assert_eq!(picture_offsets(&s), before, "an inline picture pasted over itself stays as it was");
+}
+
+/// THAIMARK.1 (Chanon, 2026-12-09): a second vowel above, tone mark or การันต์ on a consonant
+/// replaces the first instead of stacking, as in Word; Backspace then removes one mark.
+#[test]
+fn thai_marks_replace_instead_of_stacking() {
+    let mut d = s();
+    typ(&mut d, "อิีืื");
+    assert_eq!(paras(&d)[0].0, "อื");
+    typ(&mut d, "่่้้");
+    assert_eq!(paras(&d)[0].0, "อื้");
+    typ(&mut d, "\u{8}");
+    assert_eq!(paras(&d)[0].0, "อื");
+    typ(&mut d, "\u{8}");
+    assert_eq!(paras(&d)[0].0, "อ");
+    typ(&mut d, " พิมพ์์ ก่ิ");
+    assert_eq!(paras(&d)[0].0, "อ พิมพ์ กิ่");
+    // One undo step per keystroke still takes the replaced vowel back.
+    let mut d = s();
+    typ(&mut d, "กิ ");
+    typ(&mut d, "\u{8}ี");
+    assert_eq!(paras(&d)[0].0, "กี");
+}
+
+/// The list labels of the body's paragraphs, in order ("" for one without a label).
+fn labels(s: &Session) -> Vec<String> {
+    let mut c = wordcraft_doc::numbering::Counters::default();
+    s.doc
+        .body
+        .iter()
+        .filter_map(|b| b.as_para())
+        .map(|p| {
+            p.props.numbering.filter(|n| n.num != 0).and_then(|n| c.next_label(&s.doc.numbering, n.num, n.level)).map(|x| x.0).unwrap_or_default()
+        })
+        .collect()
+}
+
+#[test]
+fn tab_in_a_numbered_list_carries_the_number_above() {
+    // KhianKrub feedback 2026-12-16 (Thai official documents): under 1. Tab gives 1.1, then 1.1.1,
+    // then (ก) (ข); Shift+Tab goes back up. Owner chose this over Word's a. / i.
+    let mut s = typed("1. Main\n\tSub\n\tDetail\n\tFirst\nSecond\n");
+    run(&mut s, "text.backTab", json!({}));
+    typ(&mut s, "Next\n");
+    run(&mut s, "text.backTab", json!({}));
+    typ(&mut s, "Two\n");
+    run(&mut s, "text.backTab", json!({}));
+    typ(&mut s, "Three");
+    assert_eq!(labels(&s), ["1.", "1.1", "1.1.1", "(ก)", "(ข)", "1.1.2", "1.2", "2."]);
+    let s = typed("๑. หลัก\n\tย่อย\n\tย่อยย่อย");
+    assert_eq!(labels(&s), ["๑.", "๑.๑", "๑.๑.๑"]);
+}
+
+#[test]
+fn the_numbering_gallery_and_level_style_menu() {
+    let mut s = s();
+    run(&mut s, "document.setText", json!({"text": "a\nb\nc\nd"}));
+    run(&mut s, "select.all", json!({}));
+    run(&mut s, "para.numbering", json!({"kind": "parenDecimal"}));
+    assert_eq!(labels(&s), ["(1)", "(2)", "(3)", "(4)"]);
+    run(&mut s, "para.numbering", json!({"kind": "parenThaiLetters"}));
+    assert_eq!(labels(&s), ["(ก)", "(ข)", "(ค)", "(ง)"]);
+    run(&mut s, "para.multilevel", json!({"kind": "hierarchical"}));
+    run(&mut s, "caret.docStart", json!({}));
+    run(&mut s, "caret.down", json!({}));
+    run(&mut s, "para.listLevel", json!({"level": 1}));
+    run(&mut s, "caret.down", json!({}));
+    run(&mut s, "para.listLevel", json!({"level": 2}));
+    run(&mut s, "caret.down", json!({}));
+    run(&mut s, "para.listLevel", json!({"level": 3}));
+    assert_eq!(labels(&s), ["1.", "1.1", "1.1.1", "(ก)"]);
+    // Level 4 as (1) instead of (ก), then as 1.1.1.1, then the whole list in Thai digits.
+    run(&mut s, "list.levelStyle", json!({"style": "parenDecimal"}));
+    assert_eq!(labels(&s), ["1.", "1.1", "1.1.1", "(1)"]);
+    run(&mut s, "list.levelStyle", json!({"style": "joined"}));
+    assert_eq!(labels(&s), ["1.", "1.1", "1.1.1", "1.1.1.1"]);
+    run(&mut s, "list.levelStyle", json!({"digits": "thai"}));
+    assert_eq!(labels(&s), ["๑.", "๑.๑", "๑.๑.๑", "๑.๑.๑.๑"]);
+    run(&mut s, "list.levelStyle", json!({"style": "thaiLetterParen"}));
+    assert_eq!(labels(&s), ["๑.", "๑.๑", "๑.๑.๑", "ก)"]);
+    run(&mut s, "list.levelStyle", json!({"digits": "arabic"}));
+    assert_eq!(labels(&s), ["1.", "1.1", "1.1.1", "ก)"]);
+    run(&mut s, "edit.undo", json!({}));
+    assert_eq!(labels(&s), ["๑.", "๑.๑", "๑.๑.๑", "ก)"]);
+    run(&mut s, "caret.docEnd", json!({}));
+    run(&mut s, "para.numbering", json!({"off": true}));
+    assert!(s.run("list.levelStyle", &json!({"style": "joined"})).is_err(), "not in a list");
 }

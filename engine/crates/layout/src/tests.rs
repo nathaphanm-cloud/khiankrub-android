@@ -880,6 +880,30 @@ fn right_tab_aligns_text_end() {
 }
 
 #[test]
+fn right_margin_tab_follows_the_margin() {
+    use wordcraft_doc::props::{TabLeader, TabStop};
+    let mut d = Document::from_text("Chapter 1\t12");
+    d.format_paragraphs(&Pos::body(0, 0), &Pos::body(0, 0), &|p| {
+        p.tabs = Some(vec![TabStop::margin(TabLeader::Dot)]);
+        p.indent_right = Some(36.0);
+    })
+    .unwrap();
+    let right = |d: &Document| d.last_section.page_w - d.last_section.margin_right;
+    let end = lay(&d).caret(&Pos::body(0, 12)).unwrap().x;
+    assert!((end - right(&d)).abs() < 1.0, "on the margin, not the right indent: {end} vs {}", right(&d));
+    // Narrower margins: the stop moves with them.
+    d.last_section.margin_right = 36.0;
+    let end = lay(&d).caret(&Pos::body(0, 12)).unwrap().x;
+    assert!((end - right(&d)).abs() < 1.0, "follows the margin: {end} vs {}", right(&d));
+    // Two columns: it ends on the first column's right edge.
+    d.last_section.columns.count = 2;
+    let s = &d.last_section;
+    let col_right = s.margin_left + (s.page_w - s.margin_left - s.margin_right - s.columns.space) / 2.0;
+    let end = lay(&d).caret(&Pos::body(0, 12)).unwrap().x;
+    assert!((end - col_right).abs() < 1.0, "the column's edge: {end} vs {col_right}");
+}
+
+#[test]
 fn lists_get_labels_and_indent() {
     let mut d = Document::from_text("one\ntwo\nthree");
     let id = d.numbering.add_list(wordcraft_doc::ListKind::Numbered);
@@ -2775,6 +2799,29 @@ fn styled_table_doc(style: Option<&str>, rows: usize) -> Document {
 
 fn row_height(l: &DocLayout, row: usize) -> f32 {
     l.pages[0].items.iter().find_map(|i| if let Placed::Cell { rect, row: r, .. } = i { (*r == row).then_some(rect.h) } else { None }).unwrap()
+}
+
+#[test]
+fn exact_rows_below_four_points_keep_their_height() {
+    use wordcraft_doc::props::HeightRule;
+
+    let mut doc = Document::new();
+    let mut table = Table::new(40, 1, 200.0);
+    table.props.cell_margins = Some([0.0; 4]);
+    for row in &mut table.rows {
+        row.props.height = Some(2.85);
+        row.props.height_rule = HeightRule::Exact;
+    }
+    doc.body = vec![Arc::new(Block::Table(table))];
+
+    let layout = lay(&doc);
+    let height: f32 = layout
+        .pages
+        .iter()
+        .flat_map(|page| &page.items)
+        .filter_map(|item| if let Placed::Cell { rect, table, .. } = item { (table == &Path::top(0)).then_some(rect.h) } else { None })
+        .sum();
+    assert!((height - 40.0 * 2.85).abs() < 0.1, "40 exact rows should total 114 pt, got {height}");
 }
 
 /// The laid-out paragraph in cell (row, col) of the table at body index 1.
@@ -5528,6 +5575,46 @@ fn columns_before_a_continuous_break_are_balanced() {
     }
 }
 
+/// Vertical lines between columns on a page: (x, top, bottom).
+fn col_lines(p: &Page) -> Vec<(f32, f32, f32)> {
+    p.items
+        .iter()
+        .filter_map(|i| if let Placed::Rule { x0, x1, y0, y1, .. } = i { ((x0 - x1).abs() < 0.01).then_some((*x0, *y0, *y1)) } else { None })
+        .collect()
+}
+
+/// A section with lines between its columns starting after a continuous break draws them on its
+/// first page too, from where it starts (they were only drawn on pages it started); and a
+/// one-column section after a continuous break doesn't get the line of the section above.
+#[test]
+fn line_between_columns_after_a_continuous_break() {
+    use wordcraft_doc::section::{SectionProps, SectionStart};
+    // One column, then two columns with a line, long enough to reach page 2.
+    let text: Vec<String> = (0..3).map(|i| format!("Intro {i}")).chain((0..140).map(|i| format!("Column paragraph {i}"))).collect();
+    let mut d = Document::from_text(&text.join("\n"));
+    d.para_mut(StoryRef::Body, &Path::top(2)).unwrap().section = Some(Box::new(SectionProps::default()));
+    d.last_section.start = SectionStart::Continuous;
+    d.last_section.columns.count = 2;
+    d.last_section.columns.separator = true;
+    let l = lay(&d);
+    assert!(l.pages.len() >= 2, "{} pages", l.pages.len());
+    let b = para_boxes(&l);
+    let first = col_lines(&l.pages[0]);
+    assert_eq!(first.len(), 1, "line on the first page: {first:?}");
+    // From where the two-column section starts, not over the intro.
+    assert!(first[0].1 >= b[2].3 - 0.5 && (first[0].1 - b[3].2).abs() < 20.0, "{first:?}, intro ends {}, columns start {}", b[2].3, b[3].2);
+    assert_eq!(col_lines(&l.pages[1]).len(), 1);
+
+    // Two columns with a line, then one column: the line stops where the one column starts.
+    let mut d = two_column_section(SectionStart::Continuous, vec![]);
+    d.para_mut(StoryRef::Body, &Path::top(9)).unwrap().section.as_mut().unwrap().columns.separator = true;
+    let l = lay(&d);
+    let lines = col_lines(&l.pages[0]);
+    let b = para_boxes(&l);
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert!(lines[0].2 <= b[10].2 + 0.5, "line {lines:?} runs into the one-column text at {}", b[10].2);
+}
+
 #[test]
 fn columns_before_a_page_break_or_a_column_break_are_not_balanced() {
     use wordcraft_doc::section::SectionStart;
@@ -6282,6 +6369,29 @@ fn an_empty_continuous_section_mark_takes_no_room() {
     assert!((two[3].1 - two[1].1 - line).abs() < 0.15, "Pd a line below them: {two:?}");
     let new_page = tops("", 1, SectionStart::NextPage);
     assert_eq!(new_page[1].0, 1, "a next-page section starts a page: {new_page:?}");
+}
+
+/// With paragraph marks shown (Show/Hide ¶), an empty paragraph that only carries a continuous
+/// section break keeps its line, as Word shows it: the "Section Break (Continuous)" mark has a
+/// line of its own and the next section's (two-column) text starts below it. Without the
+/// line the mark ran across the first line of the two-column section after it.
+#[test]
+fn a_continuous_section_mark_keeps_its_line_with_marks_shown() {
+    use wordcraft_doc::section::{SectionProps, SectionStart};
+    let mut d = Document::from_text("Pa\n\nPb\nPc");
+    d.para_mut(StoryRef::Body, &Path::top(1)).unwrap().section =
+        Some(Box::new(SectionProps { start: SectionStart::Continuous, ..Default::default() }));
+    d.last_section.start = SectionStart::Continuous;
+    d.last_section.columns.count = 2;
+    let tops = |show_marks: bool| {
+        let l = layout(&d, &mut LayoutCache::new(), &LayoutOptions { show_marks, ..LayoutOptions::default() });
+        [0, 1, 2, 3].map(|i| (l.caret(&Pos::body(i, 0)).unwrap().top * 10.0).round() / 10.0)
+    };
+    let hidden = tops(false);
+    let line = hidden[1] - hidden[0];
+    assert_eq!(hidden[2], hidden[1], "marks hidden: Pb where the mark is, taking no room: {hidden:?}");
+    let shown = tops(true);
+    assert!((shown[2] - shown[1] - line).abs() < 0.15, "marks shown: Pb a line below the mark: {shown:?}");
 }
 
 /// A floating object positioned relative to its paragraph is measured from the paragraph's start
@@ -7925,6 +8035,29 @@ fn leader_dots_are_spaced_and_placed_as_in_word() {
     }
 }
 
+/// The middle-line leader is one solid line between the texts, at strikethrough height (the
+/// middle of the letters), not glyphs on the baseline.
+#[test]
+fn middle_line_leader_is_one_solid_line_through_the_middle_of_the_text() {
+    use wordcraft_doc::props::{TabAlign, TabLeader, TabStop};
+    let mut d = Document::from_text("Name\t12");
+    d.format_paragraphs(&Pos::body(0, 0), &Pos::body(0, 0), &|p| {
+        p.tabs = Some(vec![TabStop { pos: 300.0, align: TabAlign::Right, leader: TabLeader::MiddleLine }]);
+    })
+    .unwrap();
+    let l = lay(&d);
+    let items = display::page_display(&d, &l.pages[0], &display::DisplayOptions::default());
+    assert!(!items.iter().any(|i| matches!(i, display::Draw::Glyphs { text, .. } if text.is_empty())), "no leader glyphs");
+    let lines: Vec<_> =
+        items.iter().filter_map(|i| if let display::Draw::Line { x0, y0, x1, y1, .. } = i { Some((*x0, *y0, *x1, *y1)) } else { None }).collect();
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    let (x0, y0, x1, y1) = lines[0];
+    let (text_end, number) = (l.caret(&Pos::body(0, 4)).unwrap(), l.caret(&Pos::body(0, 5)).unwrap());
+    assert!(x0 > text_end.x && x1 < number.x && x1 - x0 > 100.0, "between the texts: {x0}..{x1}, {} {}", text_end.x, number.x);
+    // Above the baseline by 0.28 of the 11 pt default size, inside the caret's height.
+    assert!(y0 == y1 && y0 > text_end.top && y0 < text_end.top + text_end.height, "{y0} in {}+{}", text_end.top, text_end.height);
+}
+
 /// #5036: paragraph side borders lie beyond their distance from the text.
 #[test]
 fn side_borders_lie_beyond_their_distance_from_the_text() {
@@ -8234,4 +8367,134 @@ fn paragraph_border_lines_meet_in_square_corners() {
     assert!((left.3 - (bottom.1 + 1.5)).abs() < 0.01, "{lines:?}");
     let first = lay(&d).pages[0].items.iter().find_map(|i| if let Placed::Lines { y, .. } = i { Some(*y) } else { None }).unwrap();
     assert!((left.1 - (first - 0.5)).abs() < 0.01, "{lines:?} {first}");
+}
+
+#[test]
+fn wrapped_thai_line_end_can_be_selected_by_drag() {
+    // Thai wraps between words with no trailing space: dragging to the right edge of a wrapped
+    // line must reach `l.stop` so the line's last character is included in the selection, while
+    // Up/Down arrow navigation still lands strictly on the target line.
+    let thai = "ภาษาไทยไม่มีช่องว่างระหว่างคำดังนั้นการตัดบรรทัดจะเกิดระหว่างคำโดยไม่มีช่องว่างท้ายบรรทัดเลย".repeat(4);
+    let d = Document::from_text(&thai);
+    let l = lay(&d);
+    let (px, py, para) = l.pages[0]
+        .items
+        .iter()
+        .find_map(|it| match it {
+            Placed::Lines { x, y, para, .. } => Some((*x, *y, para)),
+            _ => None,
+        })
+        .unwrap();
+    assert!(para.lines.len() >= 3, "need at least 3 wrapped lines, got {}", para.lines.len());
+    let l0 = &para.lines[0];
+    let l1 = &para.lines[1];
+    assert_eq!(l0.end, para::LineEnd::Wrap);
+    assert_eq!(l1.end, para::LineEnd::Wrap);
+    assert_ne!(para.clusters[l0.c1 - 1].kind, para::ClKind::Space);
+    assert_ne!(para.clusters[l1.c1 - 1].kind, para::ClKind::Space);
+
+    // Dragging past the end of line 0 reaches `l0.stop` and highlights the entire line 0 (only).
+    let hit0 = l.hit(0, px + l0.right + 20.0, py + l0.top + l0.height / 2.0, StoryRef::Body).unwrap();
+    assert_eq!(hit0.off, l0.stop, "line 0 drag end must include the last cluster");
+    let rects0 = l.selection_rects(&d, &Pos::body(0, 0), &hit0, 0);
+    assert_eq!(rects0.len(), 1, "only line 0 is highlighted: {rects0:?}");
+    let end_x0 = *l0.xs.last().unwrap();
+    assert!((rects0[0].1.x + rects0[0].1.w - (px + end_x0)).abs() < 0.01, "highlight must cover line 0's last cluster");
+
+    // Dragging down to the end of line 1 reaches `l1.stop` and highlights both lines completely.
+    let hit1 = l.hit(0, px + l1.right + 20.0, py + l1.top + l1.height / 2.0, StoryRef::Body).unwrap();
+    assert_eq!(hit1.off, l1.stop, "line 1 drag end must include the last cluster");
+    let rects1 = l.selection_rects(&d, &Pos::body(0, 0), &hit1, 0);
+    assert_eq!(rects1.len(), 2, "lines 0 and 1 are highlighted: {rects1:?}");
+    let end_x1 = *l1.xs.last().unwrap();
+    assert!((rects1[1].1.x + rects1[1].1.w - (px + end_x1)).abs() < 0.01, "highlight must cover line 1's last cluster");
+
+    // Up arrow from line 2 with goal_x past the right edge of line 1 must land strictly on line 1,
+    // then line 0 (never bouncing back to the start of the line below).
+    let l2 = &para.lines[2];
+    let (up1, gx) = l.vertical(&Pos::body(0, l2.start), Some(px + l1.right + 50.0), -1, 0).unwrap();
+    assert_eq!(para.line_of(up1.off), 1, "first Up lands on line 1");
+    let (up0, _) = l.vertical(&up1, Some(gx), -1, 0).unwrap();
+    assert_eq!(para.line_of(up0.off), 0, "second Up lands on line 0");
+}
+
+#[test]
+fn wrapped_line_with_trailing_space_stops_before_space() {
+    let eng = "The quick brown fox jumps over the lazy dog. ".repeat(6);
+    let d = Document::from_text(&eng);
+    let l = lay(&d);
+    let (px, py, para) = l.pages[0]
+        .items
+        .iter()
+        .find_map(|it| match it {
+            Placed::Lines { x, y, para, .. } => Some((*x, *y, para)),
+            _ => None,
+        })
+        .unwrap();
+    assert!(para.lines.len() >= 2);
+    let l0 = &para.lines[0];
+    assert_eq!(l0.end, para::LineEnd::Wrap);
+    assert_eq!(para.clusters[l0.c1 - 1].kind, para::ClKind::Space);
+    let hit0 = l.hit(0, px + l0.right + 20.0, py + l0.top + l0.height / 2.0, StoryRef::Body).unwrap();
+    assert_eq!(hit0.off, para.clusters[l0.c1 - 1].start, "stops before the trailing wrap space, after the last visible char");
+}
+
+#[test]
+fn table_continued_caption_repeats_short_caption_above_next_page() {
+    let mut d = Document::new();
+    // Caption with a SEQ field: "ตารางที่ 1 สรุปผลการทดลอง"
+    let mut cap = Paragraph::new().styled("Caption");
+    cap.insert_text(0, "ตารางที่ ", &CharProps::default()).unwrap();
+    cap.insert_object(
+        cap.len(),
+        InlineObject::Field {
+            instr: "SEQ ตารางที่ \\* ARABIC".into(),
+            result: "1".into(),
+            locked: false,
+            dirty: false,
+            code: false,
+            form: String::new(),
+        },
+        &CharProps::default(),
+    )
+    .unwrap();
+    cap.insert_text(cap.len(), " สรุปผลการทดลอง", &CharProps::default()).unwrap();
+    assert_eq!(extract_short_caption(&cap).as_deref(), Some("ตารางที่ 1"));
+    d.body.push(Arc::new(Block::Para(cap)));
+
+    // Tall table that spills onto page 2, with continued_caption_suffix enabled.
+    let mut t = Table::new(40, 2, 400.0);
+    t.props.continued_caption_suffix = Some("(ต่อ)".into());
+    for (ri, row) in t.rows.iter_mut().enumerate() {
+        if ri == 0 {
+            row.props.header = true;
+        }
+        row.props.height = Some(30.0);
+        row.props.height_rule = HeightRule::AtLeast;
+        if let Some(cell) = row.cells.first_mut() {
+            cell.blocks = vec![Arc::new(Block::Para(Paragraph::with_text(&format!("Row {ri}"), CharProps::default())))];
+        }
+    }
+    d.body.push(Arc::new(Block::Table(t)));
+
+    let l = lay(&d);
+    assert!(l.pages.len() >= 2, "table should span at least 2 pages");
+    // Page 2 must have a DECOR_STORY continued caption positioned above the first table item.
+    let cap_y = l.pages[1]
+        .items
+        .iter()
+        .find_map(|it| match it {
+            Placed::Lines { story, para, y, .. } if *story == DECOR_STORY && !para.lines.is_empty() => Some(*y),
+            _ => None,
+        })
+        .expect("page 2 should contain a continued table caption");
+    let first_table_y = l.pages[1]
+        .items
+        .iter()
+        .filter_map(|it| match it {
+            Placed::Lines { story, y, .. } if *story == StoryRef::Body => Some(*y),
+            _ => None,
+        })
+        .fold(f32::INFINITY, f32::min);
+    assert!(cap_y < first_table_y, "continued caption ({cap_y}) must be above the continued table ({first_table_y})");
 }

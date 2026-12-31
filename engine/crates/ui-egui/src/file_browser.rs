@@ -151,7 +151,7 @@ impl FileBrowser {
             FileDialogRequest::Open { purpose } => {
                 (String::new(), open_filters(purpose).iter().map(|(l, e)| ((*l).to_string(), e.iter().map(|x| (*x).to_string()).collect())).collect())
             }
-            FileDialogRequest::Save { name } => {
+            FileDialogRequest::Save { name, .. } => {
                 let ext = Path::new(name).extension().and_then(|e| e.to_str()).filter(|e| !e.is_empty());
                 let mut f: Vec<(String, Vec<String>)> = ext.map(|e| (format!("*.{e}"), vec![e.to_string()])).into_iter().collect();
                 f.push(("All files".into(), vec!["*".into()]));
@@ -259,11 +259,13 @@ impl FileBrowser {
 impl WordApp {
     /// Ask for a file in the built-in browser and do `after` with the answer when it closes.
     pub(crate) fn show_file_browser(&mut self, req: FileDialogRequest, after: AfterPick, unavailable: bool) {
-        let start = self
-            .file_browser
-            .last_dir
-            .clone()
-            .filter(|d| d.is_dir())
+        // A save starts in the document's own folder (or the last one used), as the system dialog does.
+        let save_dir = match &req {
+            FileDialogRequest::Save { dir: Some(d), .. } => Some(PathBuf::from(d)).filter(|d| d.is_dir()),
+            _ => None,
+        };
+        let start = save_dir
+            .or_else(|| self.file_browser.last_dir.clone().filter(|d| d.is_dir()))
             .or_else(|| self.session.path.as_ref().and_then(|p| p.parent()).map(Path::to_path_buf).filter(|d| d.is_dir()))
             .or_else(home)
             .or_else(|| std::env::current_dir().ok())
@@ -281,7 +283,10 @@ impl WordApp {
         let (req, after) = match purpose {
             "picture" => (FileDialogRequest::Open { purpose: "picture".into() }, AfterPick::Picture),
             "recipients" => (FileDialogRequest::Open { purpose: "recipients".into() }, AfterPick::Recipients),
-            "save" => (FileDialogRequest::Save { name: self.default_save_name() }, AfterPick::SaveAs(crate::file_dialogs::AfterSave::Nothing)),
+            "save" => (
+                FileDialogRequest::Save { name: self.default_save_name(), dir: self.save_dialog_dir() },
+                AfterPick::SaveAs(crate::file_dialogs::AfterSave::Nothing),
+            ),
             _ => (FileDialogRequest::Open { purpose: "document".into() }, AfterPick::OpenDocument),
         };
         self.show_file_browser(req, after, false);
@@ -303,19 +308,19 @@ impl WordApp {
 pub(crate) fn show(app: &mut WordApp, ctx: &egui::Context) {
     let Some(mut b) = app.file_browser.open.take() else { return };
     let t = Tokens::get(ctx);
-    let mut open = true;
     let mut done: Option<Option<PathBuf>> = None;
-    egui::Window::new(tl!(b.title()))
-        .id(egui::Id::new("builtin_file_browser"))
-        .collapsible(false)
-        .resizable(false)
-        .anchor(Align2::CENTER_CENTER, vec2(0.0, -20.0))
-        .open(&mut open)
-        .show(ctx, |ui| {
+    let id = egui::Id::new("builtin_file_browser");
+    let title = tl!(b.title());
+    let window = egui::Window::new(title).id(id).collapsible(false).resizable(false).anchor(Align2::CENTER_CENTER, vec2(0.0, -20.0));
+    let head = krub_icons::dialog_window::Head { title, close: tl!("Close window") };
+    let look = crate::dialogs::look(app);
+    let shown = krub_icons::dialog_window::show(ctx, window, id, &look, &head, krub_icons::dialog_window::Fit::Content, |ui| {
+        krub_icons::dialog::rim_card(ui, |ui| {
             ui.set_width(620.0);
             done = body(ui, &mut b, &t);
         });
-    if !open {
+    });
+    if shown.is_some_and(|s| s.closed) {
         done = Some(None);
     }
     app.file_browser.open = Some(b);
@@ -515,7 +520,7 @@ mod tests {
         let dir = scratch("save");
         std::fs::create_dir(dir.join("drafts")).unwrap();
         std::fs::write(dir.join("drafts").join("old.docx"), b"x").unwrap();
-        let req = FileDialogRequest::Save { name: "Document1.docx".into() };
+        let req = FileDialogRequest::Save { name: "Document1.docx".into(), dir: None };
         let mut b = FileBrowser::new(req, AfterPick::OpenDocument, dir.clone(), false);
         b.name = "drafts".into();
         assert_eq!(b.accept(), Step::Stay);

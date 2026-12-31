@@ -517,7 +517,7 @@ pub fn specs() -> Vec<CommandSpec> {
         .params(r#"{"path": string}"#),
         CommandSpec::new("insert.spreadsheet", "Spreadsheet Table", "Insert › Tables", |s, v| {
             let csv = p::str(v, "csv").unwrap_or("A,B,C\n1,2,3\n4,5,6");
-            let rows = super::mailings::parse_csv(csv);
+            let rows = super::mailings::parse_csv(csv)?;
             let cols = rows.iter().map(Vec::len).max().unwrap_or(1).clamp(1, 63);
             s.run("insert.table", &json!({"rows": rows.len().max(1), "cols": cols, "style": "GridTable1Light"}))?;
             let Some((tp, _, _)) = s.sel.focus.path.cell() else { return sel_result(s) };
@@ -655,12 +655,14 @@ pub fn specs() -> Vec<CommandSpec> {
         .pure(),
         CommandSpec::new("view.vertical", "Vertical", "View › Page Movement", |s, _| {
             s.view.multi_page = false;
+            s.view.book_pages = false;
             s.view.fit.clear();
             Ok(json!({"pageMovement": "vertical"}))
         })
         .pure(),
         CommandSpec::new("view.sideToSide", "Side to Side", "View › Page Movement", |s, _| {
             s.view.multi_page = true;
+            s.view.book_pages = false;
             s.view.single_column = false;
             s.view.fit = "multiplePages".into();
             Ok(json!({"pageMovement": "sideToSide"}))
@@ -1033,7 +1035,7 @@ fn compare(s: &mut Session, v: &Value) -> CmdResult {
     let not_honoured: Vec<&str> =
         ["moves", "comments", "headersFooters", "footnotes", "textBoxes", "fields"].into_iter().filter(|k| v.get(*k).is_some()).collect();
     let author = p::str(v, "author").map(str::trim).filter(|a| !a.is_empty()).map(str::to_string).unwrap_or_else(|| s.author.clone());
-    let date = super::now_iso();
+    let date = super::revision_date();
     let old: Vec<Arc<Block>> = s.doc.body.clone();
     let new: Vec<Arc<Block>> = revised.body.clone();
     s.doc.revisions.push(wordcraft_doc::Revision { kind: RevisionKind::Insert, author: author.clone(), date: date.clone(), move_name: None });
@@ -1562,18 +1564,43 @@ fn quick_parts(s: &mut Session, v: &Value) -> CmdResult {
             return Err(CmdError::Params("select the content to save".into()));
         }
         let frag = s.doc.copy_range(&a, &b);
+        // Kept with the settings too, so it is there after a restart (STAMP.2).
+        let kept = super::paste::keep_payload(&s.doc, &frag).filter(|d| d.len() <= super::stamps::MAX_STAMP_BYTES);
+        match kept {
+            Some(d) if s.prefs.quick_parts.len() < super::stamps::MAX_USER_STAMPS || s.prefs.quick_parts.contains_key(name) => {
+                s.prefs.quick_parts.insert(name.to_string(), d);
+            }
+            _ => {
+                s.prefs.quick_parts.remove(name);
+            }
+        }
         s.building_blocks.insert(name.to_string(), frag);
     }
     if let Some(name) = p::str(v, "delete") {
         s.building_blocks.remove(name);
+        s.prefs.quick_parts.remove(name);
     }
     if let Some(name) = p::str(v, "insert") {
-        let frag = s.building_blocks.get(name).cloned().ok_or_else(|| CmdError::Params(format!("no Quick Part `{name}`")))?;
+        let frag = match s.building_blocks.get(name).cloned() {
+            Some(f) => f,
+            // One kept from an earlier run: its pictures and lists come into this document.
+            None => {
+                let data = s.prefs.quick_parts.get(name).cloned().ok_or_else(|| CmdError::Params(format!("no Quick Part `{name}`")))?;
+                super::paste::kept_fragment(s, &data).ok_or_else(|| CmdError::Failed(format!("Quick Part `{name}` can't be read")))?
+            }
+        };
         let at = delete_selection(s)?;
         let end = s.doc.insert_fragment(&at, &frag)?;
         s.sel = Selection::caret(end);
     }
-    Ok(json!({"parts": s.building_blocks.keys().collect::<Vec<_>>()}))
+    Ok(json!({"parts": quick_part_names(s)}))
+}
+
+/// The Quick Parts' names: this run's and those kept from earlier runs.
+pub fn quick_part_names(s: &Session) -> Vec<String> {
+    let mut names: std::collections::BTreeSet<String> = s.building_blocks.keys().cloned().collect();
+    names.extend(s.prefs.quick_parts.keys().cloned());
+    names.into_iter().collect()
 }
 
 fn select_similar(s: &mut Session, _: &Value) -> CmdResult {

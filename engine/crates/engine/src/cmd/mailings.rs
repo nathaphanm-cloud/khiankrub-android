@@ -26,6 +26,42 @@ pub struct MergeState {
     pub preview: bool,
     pub record: usize,
     pub highlight: bool,
+    /// The letter Finish & Merge replaced, kept so Back to Template can bring it back
+    /// (MAILMERGE.1: merging never loses the template).
+    pub template: Option<Box<TemplateStash>>,
+}
+
+/// The template document Finish & Merge set aside, as it was (unsaved edits included).
+#[derive(Clone, Debug)]
+pub struct TemplateStash {
+    pub doc: Document,
+    pub path: Option<std::path::PathBuf>,
+    pub file_name: Option<String>,
+    pub dirty: bool,
+    pub preview: bool,
+    /// The merged document's id: Back to Template works only while it is still the one open.
+    pub merged_id: u64,
+}
+
+/// Whether Back to Template has a template to bring back (the merged document is still open).
+fn has_template(s: &Session) -> Option<&'static str> {
+    match &s.merge.template {
+        Some(t) if t.merged_id == s.document_id() => None,
+        _ => Some("no merged document to go back from"),
+    }
+}
+
+fn back_to_template(s: &mut Session) -> CmdResult {
+    has_template(s).map_or(Ok(()), |why| Err(CmdError::Failed(why.into())))?;
+    let Some(t) = s.merge.template.take() else { return Err(CmdError::Failed("no template".into())) };
+    let TemplateStash { doc, path, file_name, dirty, preview, .. } = *t;
+    s.set_document(doc);
+    s.path = path;
+    s.file_name = file_name;
+    s.dirty = dirty;
+    s.merge.preview = preview;
+    refresh(s);
+    Ok(json!({"template": true}))
 }
 
 /// A Filter Recipients comparison.
@@ -457,6 +493,7 @@ pub fn specs() -> Vec<CommandSpec> {
             .params(r#"{"path"?: string (save the merged document), "from"?: n, "to"?: n}"#)
             .key(super::non_mac("Alt+Shift+N"))
             .when(has_recipients),
+        CommandSpec::new("mailings.backToTemplate", "Back to Template", "Mailings › Finish", |s, _| back_to_template(s)).when(has_template),
         CommandSpec::new("mailings.envelopes", "Envelopes", "Mailings › Create", envelopes).params(
             r#"{"delivery": string, "return"?: string, "size"?: "Envelope #10|#9|Monarch|DL|C4|C5|C6|B5", "width"?: pt, "height"?: pt, "add"?: bool (add to this document instead of a new one)}"#,
         ),
@@ -491,7 +528,14 @@ fn insert_field(s: &mut Session, instr: &str, placeholder: &str) -> CmdResult {
 }
 
 /// Parse CSV (RFC 4180-ish: quotes, doubled quotes, commas/semicolons/tabs).
-pub fn parse_csv(text: &str) -> Vec<Vec<String>> {
+///
+/// A list over [`MAX_FIELDS`] columns, [`MAX_CELLS`] cells (its records times its widest record)
+/// or [`MAX_TEXT_BYTES`] of cell text is refused while it is read, so a hostile file is never
+/// built and then cut (upstream WordCraft #4055).
+pub fn parse_csv(text: &str) -> Result<Vec<Vec<String>>, CmdError> {
+    // The widest record read so far, and the bytes of cell text read so far.
+    let mut widest = 0usize;
+    let mut text_bytes = 0usize;
     let first = text.lines().next().unwrap_or("");
     let sep = [',', ';', '\t'].into_iter().max_by_key(|c| first.matches(*c).count()).unwrap_or(',');
     let mut rows = Vec::new();
@@ -514,34 +558,63 @@ pub fn parse_csv(text: &str) -> Vec<Vec<String>> {
         } else if c == '"' {
             q = true;
         } else if c == sep {
-            row.push(std::mem::take(&mut cell));
+            end_cell(&mut row, &mut cell, &mut text_bytes)?;
         } else if c == '\n' || c == '\r' {
             if c == '\r' && chars.peek() == Some(&'\n') {
                 chars.next();
             }
-            row.push(std::mem::take(&mut cell));
-            if row.iter().any(|x| !x.is_empty()) {
-                rows.push(std::mem::take(&mut row));
-            } else {
-                row.clear();
-            }
+            end_cell(&mut row, &mut cell, &mut text_bytes)?;
+            end_row(&mut rows, &mut row, &mut widest)?;
         } else {
             cell.push(c);
         }
-        if rows.len() > 100_000 {
+        // The text read so far: the finished cells and the one being read.
+        if text_bytes.saturating_add(cell.len()) > MAX_TEXT_BYTES {
+            return Err(CmdError::Failed(format!("the CSV can't have more than {} MB of text", MAX_TEXT_BYTES >> 20)));
+        }
+        if rows.len() > MAX_RECORDS {
             break;
         }
     }
-    row.push(cell);
-    if row.iter().any(|x| !x.is_empty()) {
-        rows.push(row);
+    // The last cell, when the file doesn't end with a line break.
+    end_cell(&mut row, &mut cell, &mut text_bytes)?;
+    end_row(&mut rows, &mut row, &mut widest)?;
+    Ok(rows)
+}
+
+/// A finished cell joins the record: the record's width stays inside [`MAX_FIELDS`].
+fn end_cell(row: &mut Vec<String>, cell: &mut String, text_bytes: &mut usize) -> Result<(), CmdError> {
+    *text_bytes = text_bytes.saturating_add(cell.len());
+    row.push(std::mem::take(cell));
+    if row.len() > MAX_FIELDS {
+        return Err(CmdError::Failed(format!("the CSV can't have more than {MAX_FIELDS} columns")));
     }
-    rows
+    Ok(())
+}
+
+/// A finished record joins the list (an empty one is dropped). The list costs its records times
+/// its widest record (a recipient list pads every record to the header's width), so a list over
+/// [`MAX_CELLS`] is refused here, while it is read.
+fn end_row(rows: &mut Vec<Vec<String>>, row: &mut Vec<String>, widest: &mut usize) -> Result<(), CmdError> {
+    if row.iter().any(|x| !x.is_empty()) {
+        *widest = (*widest).max(row.len());
+        rows.push(std::mem::take(row));
+    } else {
+        row.clear();
+    }
+    if rows.len().saturating_mul(*widest) > MAX_CELLS {
+        return Err(CmdError::Failed(format!("the CSV can't have more than {MAX_CELLS} cells (its records times its widest record)")));
+    }
+    Ok(())
 }
 
 /// Most records and fields a recipient list keeps.
 const MAX_RECORDS: usize = 100_000;
 const MAX_FIELDS: usize = 1_000;
+/// Most cells a recipient list keeps: its records times its widest record.
+const MAX_CELLS: usize = 2_000_000;
+/// Most bytes of cell text a recipient list keeps.
+const MAX_TEXT_BYTES: usize = 64 << 20;
 
 fn cell(x: &Value) -> String {
     match x {
@@ -589,7 +662,7 @@ fn recipients(s: &mut Session, v: &Value) -> CmdResult {
         table_from_rows(v.get("fields").and_then(Value::as_array), arr)?
     } else {
         let all = if let Some(c) = p::str(v, "csv") {
-            parse_csv(c)
+            parse_csv(c)?
         } else {
             let (bytes, ext) = if let Some(d) = p::str(v, "data") {
                 let b = super::insert::base64_decode(d.trim()).ok_or_else(|| CmdError::Params("`data` isn't valid base64".into()))?;
@@ -636,7 +709,7 @@ fn recipients(s: &mut Session, v: &Value) -> CmdResult {
                 sheet = json!(chosen);
                 rows
             } else {
-                parse_csv(&decode(&bytes, v)?)
+                parse_csv(&decode(&bytes, v)?)?
             }
         };
         header_split(all, p::bool(v, "headers").unwrap_or(true))?
@@ -739,15 +812,16 @@ fn mergefield_name(instr: &str) -> Option<String> {
 fn address_map(headers: &[String]) -> Value {
     let find = |names: &[&str]| headers.iter().find(|h| names.iter().any(|n| h.replace([' ', '_'], "").eq_ignore_ascii_case(n))).cloned();
     json!({
-        "firstName": find(&["FirstName", "First", "GivenName"]),
-        "lastName": find(&["LastName", "Last", "Surname", "FamilyName"]),
-        "company": find(&["Company", "Organization", "CompanyName"]),
-        "address": find(&["Address", "AddressLine1", "Address1", "Street"]),
-        "city": find(&["City", "Town"]),
-        "state": find(&["State", "Province", "Region"]),
-        "postal": find(&["PostalCode", "ZIP", "ZipCode", "Postcode"]),
-        "country": find(&["Country"]),
-        "title": find(&["Title", "CourtesyTitle"]),
+        // Thai names too (MAILMERGE.1): a Thai list's fields are usually named in Thai.
+        "firstName": find(&["FirstName", "First", "GivenName", "ชื่อ"]),
+        "lastName": find(&["LastName", "Last", "Surname", "FamilyName", "นามสกุล"]),
+        "company": find(&["Company", "Organization", "CompanyName", "หน่วยงาน", "บริษัท", "โรงเรียน"]),
+        "address": find(&["Address", "AddressLine1", "Address1", "Street", "ที่อยู่"]),
+        "city": find(&["City", "Town", "อำเภอ", "เขต"]),
+        "state": find(&["State", "Province", "Region", "จังหวัด"]),
+        "postal": find(&["PostalCode", "ZIP", "ZipCode", "Postcode", "รหัสไปรษณีย์"]),
+        "country": find(&["Country", "ประเทศ"]),
+        "title": find(&["Title", "CourtesyTitle", "คำนำหน้า", "คำนำหน้าชื่อ"]),
     })
 }
 
@@ -759,7 +833,7 @@ fn value(s: &Session, row: usize, field: &str) -> String {
 fn address_block(s: &Session, row: usize) -> String {
     let m = address_map(&s.merge.headers);
     let g = |k: &str| m.get(k).and_then(Value::as_str).map(|f| value(s, row, f)).unwrap_or_default();
-    let name = [g("title"), g("firstName"), g("lastName")].into_iter().filter(|x| !x.is_empty()).collect::<Vec<_>>().join(" ");
+    let name = full_name(&g("title"), &g("firstName"), &g("lastName"));
     let city_line = [g("city"), [g("state"), g("postal")].into_iter().filter(|x| !x.is_empty()).collect::<Vec<_>>().join(" ")]
         .into_iter()
         .filter(|x| !x.is_empty())
@@ -771,8 +845,30 @@ fn address_block(s: &Session, row: usize) -> String {
 fn greeting(s: &Session, row: usize) -> String {
     let m = address_map(&s.merge.headers);
     let g = |k: &str| m.get(k).and_then(Value::as_str).map(|f| value(s, row, f)).unwrap_or_default();
-    let name = [g("firstName"), g("lastName")].into_iter().filter(|x| !x.is_empty()).collect::<Vec<_>>().join(" ");
+    let (first, last) = (g("firstName"), g("lastName"));
+    // A Thai list (MAILMERGE.1) is greeted the Thai way: เรียน and the full name, title first.
+    if is_thai(&first) || is_thai(&last) {
+        let name = full_name(&g("title"), &first, &last);
+        return if name.is_empty() {
+            "เรียน ท่านผู้เกี่ยวข้อง".into()
+        } else {
+            format!("เรียน {name}")
+        };
+    }
+    let name = [first, last].into_iter().filter(|x| !x.is_empty()).collect::<Vec<_>>().join(" ");
     if name.is_empty() { "Dear Sir or Madam,".into() } else { format!("Dear {name},") }
+}
+
+/// Whether `t` has Thai letters.
+fn is_thai(t: &str) -> bool {
+    t.chars().any(|c| ('\u{0E00}'..='\u{0E7F}').contains(&c))
+}
+
+/// Title, first and last name: a Thai title is written against the first name (นายสมชาย ใจดี).
+fn full_name(title: &str, first: &str, last: &str) -> String {
+    let head =
+        if is_thai(title) { format!("{title}{first}") } else { [title, first].into_iter().filter(|x| !x.is_empty()).collect::<Vec<_>>().join(" ") };
+    [head.as_str(), last].into_iter().filter(|x| !x.is_empty()).collect::<Vec<_>>().join(" ")
 }
 
 /// What a merge-related field does for the current record.
@@ -922,6 +1018,10 @@ const MAX_MERGED_BLOCKS: usize = 200_000;
 /// are merged too: with merge fields in them, each letter becomes its own section with its own
 /// header/footer copies.
 fn finish(s: &mut Session, v: &Value) -> CmdResult {
+    // Before any merging: a file that can't keep the document's password isn't written.
+    if let Some(path) = p::str(v, "path") {
+        super::file::check_keeps_password(s, path).map_err(CmdError::Params)?;
+    }
     let n = s.merge.rows.len();
     let from = (p::u64(v, "from").unwrap_or(1).max(1) as usize).saturating_sub(1);
     let to = (p::u64(v, "to").unwrap_or(n as u64).min(n as u64)) as usize;
@@ -1013,13 +1113,24 @@ fn finish(s: &mut Session, v: &Value) -> CmdResult {
     }
     out.ensure_nonempty();
     if let Some(path) = p::str(v, "path") {
-        crate::io::save_path(std::path::Path::new(path), &out).map_err(CmdError::Failed)?;
+        // The merged file keeps the document's password, as a save does.
+        let password = s.password.as_ref().map(crate::io::Password::as_str);
+        crate::io::save_path_with(std::path::Path::new(path), &out, password, &Default::default()).map_err(CmdError::Failed)?;
         return Ok(json!({"records": count, "path": path}));
     }
+    let template = TemplateStash {
+        doc: std::mem::take(&mut s.doc),
+        path: s.path.take(),
+        file_name: s.file_name.take(),
+        dirty: s.dirty,
+        preview: s.merge.preview,
+        merged_id: 0,
+    };
     s.set_document(out);
     s.path = None;
     s.dirty = true;
     s.merge.preview = false;
+    s.merge.template = Some(Box::new(TemplateStash { merged_id: s.document_id(), ..template }));
     Ok(json!({"records": count}))
 }
 
@@ -1415,9 +1526,64 @@ mod tests {
 
     #[test]
     fn csv_parsing() {
-        let r = parse_csv("Name,City\n\"Smith, Ann\",Paris\r\nBo,\"Oslo \"\"N\"\"\"\n\n");
+        let r = parse_csv("Name,City\n\"Smith, Ann\",Paris\r\nBo,\"Oslo \"\"N\"\"\"\n\n").unwrap();
         assert_eq!(r, vec![vec!["Name", "City"], vec!["Smith, Ann", "Paris"], vec!["Bo", "Oslo \"N\""]]);
-        assert_eq!(parse_csv("a;b\n1;2")[1], vec!["1", "2"]);
+        assert_eq!(parse_csv("a;b\n1;2").unwrap()[1], vec!["1", "2"]);
+    }
+
+    /// A recipient list over what it keeps is refused while it is read, not built and then cut
+    /// (upstream WordCraft #4055): too many columns, too many cells, too much text.
+    #[test]
+    fn csv_over_the_limits_is_refused_while_read() {
+        let wide = vec!["x"; MAX_FIELDS + 1].join(",");
+        assert!(parse_csv(&wide).is_err(), "too many columns");
+        assert!(parse_csv(&vec!["x"; MAX_FIELDS].join(",")).is_ok(), "{MAX_FIELDS} columns are fine");
+        // 2,001 records of 1,000 fields: over 2 M cells.
+        let row = vec!["1"; MAX_FIELDS].join(",");
+        let many = std::iter::repeat_n(row.as_str(), MAX_CELLS / MAX_FIELDS + 1).collect::<Vec<_>>().join("\n");
+        assert!(parse_csv(&many).is_err(), "too many cells");
+        let big = "a".repeat(MAX_TEXT_BYTES + 1);
+        assert!(parse_csv(&big).is_err(), "too much text");
+        let mut s = Session::new(wordcraft_doc::Document::new());
+        assert!(s.run("mailings.recipients", &json!({"csv": wide})).is_err());
+    }
+
+    /// MAILMERGE.1: Finish & Merge sets the template aside (unsaved edits, file and preview kept)
+    /// and Back to Template brings it back; once another document is open there is nothing to go
+    /// back to.
+    #[test]
+    fn back_to_template_restores_the_letter() {
+        let mut s = Session::new(Document::new());
+        s.run("text.insert", &json!({"text": "เรียน "})).unwrap();
+        s.run("mailings.recipients", &json!({"csv": "ชื่อ\nสมชาย\nมานี"})).unwrap();
+        s.run("mailings.insertField", &json!({"field": "ชื่อ"})).unwrap();
+        s.path = Some(std::path::PathBuf::from("letter.docx"));
+        assert!(s.run("mailings.backToTemplate", &json!({})).is_err(), "nothing merged yet");
+        let template = s.doc.plain_text(StoryRef::Body);
+        s.run("mailings.finish", &json!({})).unwrap();
+        let merged = s.doc.plain_text(StoryRef::Body);
+        assert!(merged.contains("สมชาย") && merged.contains("มานี"), "{merged}");
+        assert!(s.path.is_none() && s.dirty);
+        s.run("mailings.backToTemplate", &json!({})).unwrap();
+        assert_eq!(s.doc.plain_text(StoryRef::Body), template);
+        assert_eq!(s.path.as_deref(), Some(std::path::Path::new("letter.docx")));
+        assert!(s.dirty, "the template's unsaved edits stay unsaved");
+        assert_eq!(s.merge.rows.len(), 2, "the recipients stay");
+        assert!(s.run("mailings.backToTemplate", &json!({})).is_err(), "only once");
+        s.run("mailings.finish", &json!({})).unwrap();
+        s.set_document(Document::new());
+        assert!(s.run("mailings.backToTemplate", &json!({})).is_err(), "another document is open");
+    }
+
+    /// MAILMERGE.1: Thai field names fill the address block and greeting, title against the name.
+    #[test]
+    fn thai_lists_get_thai_address_and_greeting() {
+        let mut s = Session::new(Document::new());
+        s.run("mailings.recipients", &json!({"csv": "คำนำหน้า,ชื่อ,นามสกุล,ที่อยู่,จังหวัด,รหัสไปรษณีย์\nนาย,สมชาย,ใจดี,1 ถนนสุขุมวิท,กรุงเทพฯ,10110"})).unwrap();
+        assert_eq!(greeting(&s, 0), "เรียน นายสมชาย ใจดี");
+        assert_eq!(address_block(&s, 0), "นายสมชาย ใจดี\n1 ถนนสุขุมวิท\nกรุงเทพฯ 10110");
+        s.run("mailings.recipients", &json!({"csv": "First Name,Last Name\nAda,Lovelace"})).unwrap();
+        assert_eq!(greeting(&s, 0), "Dear Ada Lovelace,");
     }
 
     #[test]

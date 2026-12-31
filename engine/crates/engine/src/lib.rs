@@ -20,6 +20,7 @@ pub mod ribbon;
 pub mod sample;
 mod session;
 pub mod speech;
+pub mod thai_marks;
 
 use std::collections::HashMap;
 
@@ -176,6 +177,8 @@ pub mod p {
 mod tests;
 #[cfg(test)]
 mod tests_bidi;
+#[cfg(test)]
+mod tests_comment_copy;
 #[cfg(test)]
 mod tests_define_bullet;
 #[cfg(test)]

@@ -189,6 +189,7 @@ fn every_para_prop_round_trips() {
             TabStop { pos: 200.0, align: TabAlign::Decimal, leader: TabLeader::Underscore },
             TabStop { pos: 216.0, align: TabAlign::Clear, leader: TabLeader::None },
             TabStop { pos: 250.0, align: TabAlign::Bar, leader: TabLeader::MiddleDot },
+            TabStop { pos: 300.0, align: TabAlign::Right, leader: TabLeader::MiddleLine },
         ]),
         shading: Some(Rgb(0xDD, 0xEE, 0xFF)),
         borders: Some(Borders { top: Some(b), left: Some(Border::single(0.5)), bottom: Some(b), right: None, between: Some(b), inside_v: None }),
@@ -1505,6 +1506,18 @@ fn watermark_roundtrips() {
             color: Rgb(0x80, 0x10, 0x20),
             diagonal: false,
             semitransparent: false,
+            size: None,
+            picture: None,
+        },
+        // A Thai watermark at a set size.
+        Watermark {
+            text: "ลับที่สุด".into(),
+            font: "TH Sarabun New".into(),
+            color: Rgb(0xC0, 0x00, 0x00),
+            diagonal: true,
+            semitransparent: true,
+            size: Some(72.0),
+            picture: None,
         },
     ] {
         let mut d = doc_with(vec![Paragraph::with_text("Body", CharProps::default())]);
@@ -1513,6 +1526,74 @@ fn watermark_roundtrips() {
         assert_eq!(r.settings.watermark, Some(wm));
         assert_eq!(paras(&r).len(), 1, "the body gains nothing");
     }
+}
+
+/// A watermark at a set size is written with that `font-size` on its textpath and a shape as tall
+/// as the text; Auto keeps Word's `font-size:1pt`.
+#[test]
+fn watermark_size_is_written_as_word_does() {
+    for (size, want) in [(None, "font-size:1pt"), (Some(54.0), "font-size:54pt")] {
+        let mut d = doc_with(vec![Paragraph::with_text("Body", CharProps::default())]);
+        d.settings.watermark = Some(Watermark { text: "สำเนา".into(), size, ..Watermark::default() });
+        let bytes = wordcraft_docx::write(&d).unwrap();
+        let hdr = part_xml(&bytes, "word/header1.xml");
+        assert!(hdr.contains(want), "{want}: {hdr}");
+        if size.is_some() {
+            assert!(hdr.contains("height:54.0pt"), "{hdr}");
+        }
+    }
+}
+
+/// A picture watermark is written as Word's picture watermark in every header (washed out with
+/// Word's gain and black level) and read back as the watermark, not as a header picture: the same
+/// picture, washout and drawn size; a plain one reads back plain.
+#[test]
+fn picture_watermark_roundtrips() {
+    use wordcraft_doc::WatermarkPicture;
+    for (washout, scale) in [(true, None), (false, Some(2.0))] {
+        let mut d = doc_with(vec![Paragraph::with_text("Body", CharProps::default())]);
+        let media = d.add_media(tiny_png(), "png");
+        let pic = WatermarkPicture { media, w: 120.0, h: 60.0, scale, washout };
+        d.settings.watermark = Some(Watermark { picture: Some(pic.clone()), ..Watermark::default() });
+        let bytes = wordcraft_docx::write(&d).unwrap();
+        let hdr = part_xml(&bytes, "word/header1.xml");
+        assert!(hdr.contains("WordPictureWatermark"), "{hdr}");
+        assert_eq!(hdr.contains(r#"gain="19661f""#), washout, "{hdr}");
+        let r = wordcraft_docx::read(&bytes).unwrap();
+        let got = r.settings.watermark.clone().and_then(|w| w.picture).expect("picture watermark");
+        assert_eq!(got.washout, washout);
+        assert!(r.media.contains_key(&got.media));
+        let section = &d.last_section;
+        let (bw, bh) = (section.page_w - section.margin_left - section.margin_right, section.page_h - section.margin_top - section.margin_bottom);
+        let (want, have) = (pic.size_in(bw, bh), got.size_in(bw, bh));
+        assert!((want.0 - have.0).abs() < 0.2 && (want.1 - have.1).abs() < 0.2, "{want:?} {have:?}");
+        assert_eq!(paras(&r).len(), 1, "the body gains nothing");
+        // Saved again: still one picture watermark per header, not a header picture as well.
+        let again = part_xml(&wordcraft_docx::write(&r).unwrap(), "word/header1.xml");
+        assert_eq!(again.matches("<v:shape ").count(), 1, "{again}");
+    }
+}
+
+/// Secrecy and urgency stamps are written as red text shapes in every header (top and bottom
+/// for the secrecy class) and read back as the document's marks, not as a watermark or shapes;
+/// with a watermark too, both come back.
+#[test]
+fn official_marks_roundtrip() {
+    let mut d = doc_with(vec![Paragraph::with_text("Body", CharProps::default())]);
+    let marks = wordcraft_doc::OfficialMarks { secrecy: "ลับที่สุด".into(), urgency: "ด่วนมาก".into() };
+    d.settings.official_marks = Some(marks.clone());
+    let bytes = wordcraft_docx::write(&d).unwrap();
+    let hdr = part_xml(&bytes, "word/header1.xml");
+    assert_eq!(hdr.matches("KrubOfficialMark").count(), 3, "{hdr}");
+    assert!(hdr.contains("bottom-margin-area") && hdr.contains(r##"fillcolor="#FF0000""##), "{hdr}");
+    let r = wordcraft_docx::read(&bytes).unwrap();
+    assert_eq!(r.settings.official_marks, Some(marks.clone()));
+    assert_eq!(r.settings.watermark, None);
+    assert_eq!(paras(&r).len(), 1);
+    d.settings.watermark = Some(Watermark { text: "สำเนา".into(), ..Watermark::default() });
+    let r = rt(&d);
+    assert_eq!(r.settings.official_marks, Some(marks));
+    assert_eq!(r.settings.watermark.map(|w| w.text).as_deref(), Some("สำเนา"));
 }
 
 /// #1290: a document without headers gains one default header holding only the watermark (an
@@ -2715,4 +2796,108 @@ fn shape_transparency_and_dash_round_trip() {
     assert!((got.fill_transparency - 40.0).abs() < 0.01, "{}", got.fill_transparency);
     assert!((got.line_transparency - 25.0).abs() < 0.01, "{}", got.line_transparency);
     assert_eq!(got.dash, wordcraft_doc::connector::LineDash::DashDot);
+}
+
+/// A right-margin stop is saved as Word's alignment tab (`w:ptab` right at the margin) on the tab
+/// that reaches it, and reads back as the stop.
+#[test]
+fn right_margin_tab_saves_as_alignment_tab() {
+    let mut doc = Document::from_text("Name\tChapter 1\t12\nSign\t15 Dec");
+    for i in 0..2 {
+        let stops = if i == 0 {
+            vec![TabStop { pos: 72.0, align: TabAlign::Left, leader: TabLeader::None }, TabStop::margin(TabLeader::Dot)]
+        } else {
+            vec![TabStop::margin(TabLeader::None)]
+        };
+        doc.format_paragraphs(&wordcraft_doc::Pos::body(i, 0), &wordcraft_doc::Pos::body(i, 0), &|p| p.tabs = Some(stops.clone())).unwrap();
+    }
+    let bytes = wordcraft_docx::write(&doc).expect("write");
+    let mut z = zip::ZipArchive::new(std::io::Cursor::new(&bytes)).unwrap();
+    let mut xml = String::new();
+    std::io::Read::read_to_string(&mut z.by_name("word/document.xml").unwrap(), &mut xml).unwrap();
+    assert_eq!(xml.matches("<w:ptab ").count(), 2, "one alignment tab per paragraph: {xml}");
+    assert!(xml.contains(r#"<w:ptab w:relativeTo="margin" w:alignment="right" w:leader="dot"/>"#));
+    assert!(xml.contains(r#"<w:tab w:val="left" w:pos="1440"/>"#), "the positioned stop stays");
+    assert!(!xml.contains("w:pos=\"31680\""), "no placeholder position is written");
+    let r = wordcraft_docx::read(&bytes).expect("read");
+    let tabs = |i: usize| r.para_at(&wordcraft_doc::Pos::body(i, 0)).and_then(|p| p.props.tabs.clone()).unwrap_or_default();
+    assert_eq!(tabs(0), vec![TabStop { pos: 72.0, align: TabAlign::Left, leader: TabLeader::None }, TabStop::margin(TabLeader::Dot)]);
+    assert_eq!(tabs(1), vec![TabStop::margin(TabLeader::None)]);
+    assert_eq!(r.para_at(&wordcraft_doc::Pos::body(0, 0)).map(|p| p.plain_text()), Some("Name\tChapter 1\t12".to_string()));
+}
+
+/// Thai official-document lists (1. 1.1 1.1.1 (ก) (1), and in Thai digits) are written with
+/// Word's own number formats and level texts, so Word numbers them the same, and read back whole.
+#[test]
+fn thai_hierarchical_lists_round_trip_in_words_own_terms() {
+    use wordcraft_doc::numbering::Counters;
+    for (kind, want) in [
+        (ListKind::Hierarchical, ["1.", "1.1", "1.1.1", "(ก)", "(1)"]),
+        (ListKind::ThaiHierarchical, ["๑.", "๑.๑", "๑.๑.๑", "(ก)", "(๑)"]),
+        (ListKind::ParenThaiLetters, ["(ก)", "(1)", "(ก)", "(ก)", "(1)"]),
+    ] {
+        let mut d = Document::new();
+        let num = d.numbering.add_list(kind);
+        let bytes = wordcraft_docx::write(&d).unwrap();
+        let xml = {
+            use std::io::Read;
+            let mut z = zip::ZipArchive::new(std::io::Cursor::new(bytes.clone())).unwrap();
+            let mut s = String::new();
+            z.by_name("word/numbering.xml").unwrap().read_to_string(&mut s).unwrap();
+            s
+        };
+        let back = wordcraft_docx::read(&bytes).unwrap();
+        assert_eq!(back.numbering.abstract_of(num).map(|a| &a.levels), d.numbering.abstract_of(num).map(|a| &a.levels), "{kind:?}");
+        let mut c = Counters::default();
+        let got: Vec<String> = (0..5).map(|l| c.next_label(&back.numbering, num, l).unwrap().0).collect();
+        assert_eq!(got, want, "{kind:?}");
+        match kind {
+            ListKind::Hierarchical => {
+                assert!(xml.contains(r#"w:lvlText w:val="%1.%2.%3""#) && xml.contains(r#"w:lvlText w:val="(%4)""#), "{xml}");
+                assert!(xml.contains(r#"w:numFmt w:val="thaiLetters""#));
+            }
+            ListKind::ThaiHierarchical => assert!(xml.contains(r#"w:numFmt w:val="thaiNumbers""#)),
+            _ => {}
+        }
+    }
+}
+
+#[test]
+fn middle_line_leader_saves_as_hyphens_for_word_and_reads_back_as_a_line() {
+    use std::io::Read;
+    let mut p = para_runs(&[("ชื่อ\tนามสกุล", CharProps::default())]);
+    p.props.tabs = Some(vec![TabStop { pos: 300.0, align: TabAlign::Right, leader: TabLeader::MiddleLine }]);
+    let doc = doc_with(vec![p]);
+    let bytes = wordcraft_docx::write(&doc).unwrap();
+    let mut xml = String::new();
+    zip::ZipArchive::new(std::io::Cursor::new(&bytes)).unwrap().by_name("word/document.xml").unwrap().read_to_string(&mut xml).unwrap();
+    // Word sees a hyphen leader and ignores KhianKrub's own attribute, declared and ignorable.
+    assert!(xml.contains(r#"w:leader="hyphen" w:pos="6000" kk:leader="middleLine""#), "{xml}");
+    assert!(xml.contains("xmlns:kk=") && xml.contains("mc:Ignorable=\"w14 w15 wp14 kk\""), "{xml}");
+    let back = wordcraft_docx::read(&bytes).unwrap();
+    assert_eq!(paras(&back)[0].props.tabs.as_ref().unwrap()[0].leader, TabLeader::MiddleLine);
+}
+
+#[test]
+fn table_grid_inherits_table_normal_cell_margins_in_docx() {
+    use std::io::Read;
+    let doc = Document::new();
+    let bytes = wordcraft_docx::write(&doc).unwrap();
+    let mut xml = String::new();
+    zip::ZipArchive::new(std::io::Cursor::new(&bytes)).unwrap().by_name("word/styles.xml").unwrap().read_to_string(&mut xml).unwrap();
+    let grid_start = xml.find(r#"w:styleId="TableGrid""#).expect("TableGrid style");
+    let grid_end = xml[grid_start..].find("</w:style>").expect("end of TableGrid") + grid_start;
+    assert!(
+        xml[grid_start..grid_end].contains(r#"<w:basedOn w:val="TableNormal"/>"#),
+        "TableGrid must base on TableNormal: {}",
+        &xml[grid_start..grid_end]
+    );
+
+    let norm_start = xml.find(r#"w:styleId="TableNormal""#).expect("TableNormal style");
+    let norm_end = xml[norm_start..].find("</w:style>").expect("end of TableNormal") + norm_start;
+    let norm = &xml[norm_start..norm_end];
+    assert!(
+        norm.contains(r#"<w:left w:w="108" w:type="dxa"/>"#) && norm.contains(r#"<w:right w:w="108" w:type="dxa"/>"#),
+        "TableNormal must carry Word's 108 dxa cell margins: {norm}"
+    );
 }

@@ -68,7 +68,9 @@ pub fn specs() -> Vec<CommandSpec> {
         CommandSpec::new("edit.paste", "Paste", "Home › Clipboard", paste).key("Mod+V / Shift+Insert").params(r#"{"text"?: string, "html"?: string, "rtf"?: string}"#),
         CommandSpec::new("edit.pasteText", "Paste: Keep Text Only", "Home › Clipboard › Paste", paste_text)
             .params(r#"{"text"?: string}"#)
-            .key("Mod+Shift+Alt+V"),
+            // Ctrl+Shift+V keeps text only, as in Google Docs (owner, 2026-12-04, after a user asked
+            // for it); Paste Formatting moved to Ctrl+Alt+Shift+V.
+            .key("Mod+Shift+V"),
         CommandSpec::new("edit.pasteMerge", "Paste: Merge Formatting", "Home › Clipboard › Paste", paste_merge)
             .params(r#"{"text"?: string, "html"?: string, "rtf"?: string}"#),
         CommandSpec::new("edit.clipboardPane", "Clipboard Pane", "Home › Clipboard", |s, v| {
@@ -98,7 +100,7 @@ pub fn specs() -> Vec<CommandSpec> {
         .pure(),
         CommandSpec::new("edit.find", "Find", "Home › Editing", find)
             .key("Mod+F")
-            .params(r#"{"text": string, "matchCase"?: bool, "wholeWord"?: bool, "matchPrefix"?: bool, "matchSuffix"?: bool, "ignorePunct"?: bool, "ignoreSpace"?: bool, "wildcards"?: bool, "special"?: bool (^p ^t ^# … codes, default true), "regex"?: bool}"#)
+            .params(r#"{"text": string, "matchCase"?: bool, "wholeWord"?: bool, "matchPrefix"?: bool, "matchSuffix"?: bool, "ignorePunct"?: bool, "ignoreSpace"?: bool, "wildcards"?: bool, "special"?: bool (^p ^t ^# … codes, default true), "regex"?: bool, "except"?: [string] | string (exception words: matches inside them are skipped; null clears)}; with wholeWord, Find what with Thai uses the Thai dictionary word breaker"#)
             .pure(),
         CommandSpec::new("edit.advancedFind", "Advanced Find", "Home › Editing › Find", advanced_find)
             .params(r#"{"text"?: string, …options of edit.find, "in"?: "main|selection", "highlight"?: bool}"#)
@@ -134,7 +136,10 @@ pub fn specs() -> Vec<CommandSpec> {
         .params(r#"{"tab"?: "find|replace|goto" (default replace)}"#)
         .pure(),
         CommandSpec::new("edit.replaceAll", "Replace All", "Home › Editing › Replace", replace_all)
-            .params(r#"{"text": string, "with": string (^p ^t ^& ^c …; \\1 with wildcards; with regex also $1 ${n} ${name} $0 $$ \\1 \\n (paragraph mark) \\t), …options of edit.find}"#),
+            .params(r#"{"text": string, "with": string (^p ^t ^& ^c …; \\1 with wildcards; with regex also $1 ${n} ${name} $0 $$ \\1 \\n (paragraph mark) \\t), …options of edit.find}; result {"replaced": n, "skipped": n (inside exception words)}"#),
+        CommandSpec::new("edit.findContainingWords", "Words Containing Find What", "Home › Editing › Replace", containing_words)
+            .params(r#"{"text"?: string (default the last Find what), "matchCase"?: bool, "limit"?: n (default 20, at most 200)}; result {"words": [{"word", "count"}]}: words of the body that contain the text but are not it, for exception words (REPLEX.1)"#)
+            .pure(),
         CommandSpec::new("edit.goto", "Go To", "Home › Editing › Find", goto)
             .key("Mod+Alt+G / F5")
             .params(r#"{"page"?: n, "pageBy"?: int (pages forward, negative back, from the caret's page), "bookmark"?: string (selects its text), "paragraph"?: n}; none opens Find and Replace on its Go To tab"#)
@@ -154,7 +159,7 @@ pub fn specs() -> Vec<CommandSpec> {
         })
         .key("Mod+Shift+C")
         .pure(),
-        CommandSpec::new("edit.pasteFormat", "Paste Formatting", "Home › Clipboard", paste_format).key("Mod+Shift+V"),
+        CommandSpec::new("edit.pasteFormat", "Paste Formatting", "Home › Clipboard", paste_format).key("Mod+Shift+Alt+V"),
     ]
 }
 
@@ -203,6 +208,9 @@ fn drop_text(s: &mut Session, v: &Value) -> CmdResult {
     if order(&to, &a).is_gt() && order(&to, &b).is_lt() || (!copy && (to == a || to == b)) {
         return Err(CmdError::Disabled("dropped onto the selection itself: nothing moves".into()));
     }
+    // A comment goes with its text when all of that is dragged.
+    let (a, b) = s.doc.widen_to_comments(&a, &b);
+    s.sel = Selection { anchor: a.clone(), focus: b.clone() };
     let frag = s.doc.copy_range(&a, &b);
     let after = order(&to, &b).is_ge();
     let keep = if after { distance_to_end(s, &to) } else { None };
@@ -238,7 +246,11 @@ fn copy_with(s: &mut Session, whole: Option<&Path>) -> CmdResult {
     let f = match table {
         Some(f) => f,
         None if a == b => return Ok(json!({"text": ""})),
-        None => s.doc.copy_range(&a, &b),
+        None => {
+            // A comment's whole text selected copies the comment too, its anchors just outside or not.
+            let (a, b) = s.doc.widen_to_comments(&a, &b);
+            s.doc.copy_range(&a, &b)
+        }
     };
     s.clipboard_text = f.clipboard_text();
     s.clip_history.push(&f, &s.clipboard_text);
@@ -253,8 +265,13 @@ pub(crate) fn copy_result(s: &mut Session) -> Value {
     // RTF for the programs that read it rather than HTML (from WordCraft #2630).
     (s.clipboard_html, s.clipboard_rtf) = match &s.clipboard {
         Some(f) => {
-            let d = f.to_document();
-            (wordcraft_formats::html::export_fragment(&d), wordcraft_formats::rtf::export(&d))
+            // The copy with this document's lists and styles, so its numbering and paragraph
+            // styles reach other programs, and with the copy itself in the HTML so another
+            // KhianKrub window pastes it as it is.
+            let d = super::paste::clip_document(&s.doc, f);
+            let mut html = wordcraft_formats::html::export_fragment(&d);
+            html.push_str(&super::paste::clip_payload(&d));
+            (html, wordcraft_formats::rtf::export(&d))
         }
         None => (String::new(), String::new()),
     };
@@ -269,6 +286,12 @@ pub(crate) fn copy_result(s: &mut Session) -> Value {
 
 fn cut(s: &mut Session, _: &Value) -> CmdResult {
     let whole = super::table::selected_table(s);
+    // A comment goes with its text when all of that is cut.
+    if whole.is_none() && s.cell_range().is_none() {
+        let (a, b) = s.sel.ordered();
+        let (anchor, focus) = s.doc.widen_to_comments(&a, &b);
+        s.sel = Selection { anchor, focus };
+    }
     let r = copy_with(s, whole.as_ref())?;
     // A whole table selected: Cut removes the table, as Delete Table does (#1744). With Track
     // Changes on, the cut below marks its text deleted (a tracked cut may become a move).
@@ -301,7 +324,7 @@ fn paste(s: &mut Session, v: &Value) -> CmdResult {
     let frag = super::paste::paste_fragment(s, v)?;
     if !super::table::paste_cells(s, &frag)? {
         super::column::clear_block(s)?;
-        super::paste::insert(s, frag)?;
+        super::paste::insert_pasted(s, frag)?;
     }
     sel_result(s)
 }
@@ -312,7 +335,7 @@ fn paste_merge(s: &mut Session, v: &Value) -> CmdResult {
     super::paste::merge_formatting(s, &mut frag);
     if !super::table::paste_cells(s, &frag)? {
         super::column::clear_block(s)?;
-        super::paste::insert(s, frag)?;
+        super::paste::insert_pasted(s, frag)?;
     }
     sel_result(s)
 }
@@ -492,7 +515,9 @@ pub(crate) fn search(s: &Session, story: StoryRef) -> Result<Vec<(Pos, Pos)>, Cm
 fn find_opts(f: &crate::session::FindState) -> find_pattern::Opts {
     find_pattern::Opts {
         match_case: f.match_case,
-        whole_word: f.whole_word,
+        // Between two Thai letters `\b` never sees a boundary: Thai whole words come from the
+        // dictionary word breaker instead (see `thai_rules`).
+        whole_word: f.whole_word && !thai_whole_word(f),
         prefix: f.match_prefix,
         suffix: f.match_suffix,
         ignore_punct: f.ignore_punct,
@@ -503,15 +528,33 @@ fn find_opts(f: &crate::session::FindState) -> find_pattern::Opts {
     }
 }
 
+/// Whole words by the Thai dictionary word breaker: Whole words is on, Find what has Thai, and
+/// the search is plain text (wildcards and regular expressions say their own boundaries).
+fn thai_whole_word(f: &crate::session::FindState) -> bool {
+    krub_thai_find::wants_thai_whole_word(&f.query, f.whole_word) && !f.wildcards && !f.regex
+}
+
+/// The exception words and Thai whole words of the find state (REPLEX.1).
+fn thai_rules(f: &crate::session::FindState) -> krub_thai_find::Rules {
+    krub_thai_find::Rules { except: f.except.clone(), match_case: f.match_case, thai_whole_word: thai_whole_word(f) }
+}
+
 /// [`search`], with the Replace with text of each match when `with_rep` (special codes, `^&`,
 /// wildcard groups). A pattern that can match a paragraph mark (`^p`) reads runs of sibling
 /// paragraphs as one text with a mark between them; otherwise each paragraph is read alone.
 pub(crate) fn search_full(s: &Session, story: StoryRef, with_rep: bool) -> Result<Vec<Found>, CmdError> {
+    Ok(search_counted(s, story, with_rep)?.0)
+}
+
+/// [`search_full`], and how many matches were skipped because they lie inside an exception word.
+fn search_counted(s: &Session, story: StoryRef, with_rep: bool) -> Result<(Vec<Found>, usize), CmdError> {
     use regex_automata::{Input, meta, util::syntax};
     let f = &s.find;
     if f.query.is_empty() {
-        return Ok(Vec::new());
+        return Ok((Vec::new(), 0));
     }
+    let rules = thai_rules(f);
+    let mut skipped = 0usize;
     let opts = find_opts(f);
     let c = find_pattern::compile(&f.query, &opts).map_err(CmdError::Params)?;
     let re = meta::Regex::builder()
@@ -584,6 +627,7 @@ pub(crate) fn search_full(s: &Session, story: StoryRef, with_rep: bool) -> Resul
             Some(Pos { story, path: paths.get(sg.para)?.clone(), off: sg.raw + (x - sg.hay) })
         };
         cuts.push(hay.len());
+        let checker = rules.active().then(|| krub_thai_find::Checker::new(&hay, &rules));
         let mut from = 0;
         for cut in cuts {
             if cut <= from {
@@ -607,6 +651,14 @@ pub(crate) fn search_full(s: &Session, story: StoryRef, with_rep: bool) -> Resul
                 if m.is_empty() {
                     continue;
                 }
+                match checker.as_ref().map(|c| c.verdict(m.range())) {
+                    Some(krub_thai_find::Verdict::Except) => {
+                        skipped = skipped.saturating_add(1);
+                        continue;
+                    }
+                    Some(krub_thai_find::Verdict::NotWord) => continue,
+                    _ => {}
+                }
                 let (Some(a), Some(b)) = (pos_of(m.start(), false), pos_of(m.end(), true)) else { continue };
                 let rep = pieces.as_ref().map(|pc| {
                     let group = |n: usize| caps.get_group(n).and_then(|g| hay.get(g.range())).map(str::to_string);
@@ -614,12 +666,12 @@ pub(crate) fn search_full(s: &Session, story: StoryRef, with_rep: bool) -> Resul
                 });
                 out.push(Found { a, b, rep });
                 if out.len() >= 100_000 {
-                    return Ok(out);
+                    return Ok((out, skipped));
                 }
             }
         }
     }
-    Ok(out)
+    Ok((out, skipped))
 }
 
 fn read_opts(s: &mut Session, v: &Value) {
@@ -658,6 +710,28 @@ fn read_opts(s: &mut Session, v: &Value) {
     if let Some(t) = p::str(v, "with") {
         s.find.replace = t.to_string();
     }
+    // Exception words: a list of strings, or one string of words separated by commas or spaces.
+    match v.get("except") {
+        Some(Value::Array(a)) => {
+            let joined: Vec<&str> = a.iter().filter_map(Value::as_str).collect();
+            s.find.except = krub_thai_find::parse_list(&joined.join("\n"));
+        }
+        Some(Value::String(t)) => s.find.except = krub_thai_find::parse_list(t),
+        Some(Value::Null) => s.find.except.clear(),
+        _ => {}
+    }
+}
+
+/// The words of the body that contain Find what but are not it (ข้าพเจ้า and ข้าว for ข้า), most
+/// frequent first: the exception words a Replace All would change inside (REPLEX.1).
+fn containing_words(s: &mut Session, v: &Value) -> CmdResult {
+    let text = p::str(v, "text").unwrap_or(&s.find.query).to_string();
+    let match_case = p::bool(v, "matchCase").unwrap_or(s.find.match_case);
+    let limit = p::u64(v, "limit").unwrap_or(20).min(200) as usize;
+    let texts: Vec<String> =
+        s.doc.para_paths(StoryRef::Body).iter().filter_map(|path| s.doc.para(StoryRef::Body, path)).map(|p| p.text.clone()).collect();
+    let words = krub_thai_find::containing_words(texts.iter().map(String::as_str), &text, match_case, limit);
+    Ok(json!({"words": words.iter().map(|c| json!({"word": c.word, "count": c.count})).collect::<Vec<_>>()}))
 }
 
 fn find(s: &mut Session, v: &Value) -> CmdResult {
@@ -671,6 +745,7 @@ fn find(s: &mut Session, v: &Value) -> CmdResult {
     }
     let story = s.sel.focus.story;
     s.find.results = search(s, story)?;
+    s.stamp_find_results(story, false);
     // Select the first match after the caret.
     let caret = s.sel.focus.clone();
     let idx = s.find.results.iter().position(|(a, _)| *a >= caret).unwrap_or(0);
@@ -710,12 +785,14 @@ fn advanced_find(s: &mut Session, v: &Value) -> CmdResult {
     let matches: Vec<Value> = found.iter().take(200).map(|(a, b)| json!({"start": pos_json(a), "end": pos_json(b)})).collect();
     s.find.current = 0;
     s.find.results = found;
+    s.stamp_find_results(story, within.is_some());
     Ok(json!({"count": n, "matches": matches, "highlight": s.find.highlight}))
 }
 
 fn step(s: &mut Session, dir: i64) -> CmdResult {
     let story = s.sel.focus.story;
     s.find.results = search(s, story)?;
+    s.stamp_find_results(story, false);
     let n = s.find.results.len();
     if n == 0 {
         return Err(CmdError::Failed("no matches".into()));
@@ -751,7 +828,7 @@ fn replace(s: &mut Session, v: &Value) -> CmdResult {
 fn replace_all(s: &mut Session, v: &Value) -> CmdResult {
     read_opts(s, v);
     let story = s.sel.focus.story;
-    let results = search_full(s, story, true)?;
+    let (results, skipped) = search_counted(s, story, true)?;
     let n = results.len();
     super::controls::check_deletions(s, story, results.iter().map(|f| (&f.a, &f.b)))?;
     for Found { a, b, rep } in results.into_iter().rev() {
@@ -773,8 +850,12 @@ fn replace_all(s: &mut Session, v: &Value) -> CmdResult {
             }
         }
     }
-    s.status = format!("All done. We made {n} replacements.");
-    Ok(json!({"replaced": n}))
+    s.status = if skipped > 0 {
+        format!("All done. We made {n} replacements and skipped {skipped} inside exception words.")
+    } else {
+        format!("All done. We made {n} replacements.")
+    };
+    Ok(json!({"replaced": n, "skipped": skipped}))
 }
 
 fn goto(s: &mut Session, v: &Value) -> CmdResult {

@@ -1,6 +1,6 @@
 //! KrubOffice mouse pointers: the arrow drawn as one of eight original pictures instead of the
-//! system's. Only the plain arrow changes; every other pointer (text I-beam, hand, resize arrows)
-//! stays the system's. The same file is in KhianKrub, KhitKrub, PhutKrub and the KrubOffice Start
+//! system's. Only the plain arrow changes; every other pointer (hand, resize arrows) stays the
+//! system's, and so does the text I-beam except on Windows (see [`paint_ibeam`]). The same file is in KhianKrub, KhitKrub, PhutKrub and the KrubOffice Start
 //! Center, so all four offer the same choice.
 //!
 //! egui can't hand the system a picture for its pointer, so while the arrow would show, the
@@ -130,6 +130,22 @@ impl Pointer {
     }
 }
 
+/// The width for a combo box that lists every pointer as a `side`-point picture and its name
+/// (`names`, in the interface language): the widest row, the list's scroll bar and the menu's
+/// margins, so the open list is no wider than what it shows. Inside the list, call
+/// `ui.set_min_width(ui.available_width())` before the rows, so the list fills the menu and the
+/// mouse wheel scrolls it anywhere over the menu, not only over the rows.
+pub fn picker_width(ui: &egui::Ui, side: f32, names: impl IntoIterator<Item = impl Into<egui::WidgetText>>) -> f32 {
+    let spacing = ui.spacing();
+    let widest = names
+        .into_iter()
+        .map(|name| name.into().into_galley(ui, Some(egui::TextWrapMode::Extend), f32::INFINITY, egui::TextStyle::Button).size().x)
+        .fold(0.0, f32::max);
+    let row = side + spacing.item_spacing.x + 2.0 * spacing.button_padding.x + widest;
+    let bar = spacing.scroll.bar_inner_margin + spacing.scroll.bar_width + spacing.scroll.bar_outer_margin;
+    (row + bar + spacing.menu_margin.sum().x).ceil()
+}
+
 fn full_uv() -> Rect {
     Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0))
 }
@@ -152,6 +168,9 @@ impl<'de> Deserialize<'de> for Pointer {
 /// they asked for is known. Does nothing for the system pointer, when the pointer is outside the
 /// window, or when a widget asked for any pointer other than the plain arrow.
 pub fn paint(ctx: &Context, pointer: Pointer) {
+    if paint_ibeam(ctx) {
+        return;
+    }
     if pointer == Pointer::System {
         return;
     }
@@ -173,6 +192,44 @@ pub fn paint(ctx: &Context, pointer: Pointer) {
     let painter = ctx.layer_painter(LayerId::new(Order::Debug, Id::new("krub_pointer_layer")));
     painter.image(texture.id(), rect, full_uv(), Color32::WHITE);
 }
+
+/// The text I-beam on Windows, drawn here instead of the system's.
+///
+/// Windows' own I-beam inverts what is under it, and over a window drawn by the graphics card
+/// some drivers can't invert, so it turns white and vanishes on white paper. Ours is black with a
+/// thin white edge: black on paper, still clear over dark pictures and shapes. Drawn in whole
+/// screen pixels so it stays sharp, and sized by the system's display scale, not the interface
+/// size. Returns whether it was drawn. Other systems keep their own I-beam.
+pub fn paint_ibeam(ctx: &Context) -> bool {
+    if ctx.os() != egui::os::OperatingSystem::Windows || ctx.output(|o| o.cursor_icon) != CursorIcon::Text {
+        return false;
+    }
+    let Some(pos) = ctx.input(|i| if i.any_touches() { None } else { i.pointer.hover_pos() }) else {
+        return false;
+    };
+    let ppp = ctx.pixels_per_point();
+    let zoom = ctx.zoom_factor();
+    if !(ppp.is_finite() && ppp > 0.0 && zoom.is_finite() && zoom > 0.0) {
+        return false;
+    }
+    ctx.set_cursor_icon(CursorIcon::None);
+    // One unit of the drawing is one screen pixel at 100 % display scale.
+    let unit = (ppp / zoom).round().clamp(1.0, 8.0);
+    let (cx, cy) = ((pos.x * ppp).round(), (pos.y * ppp).round());
+    let to_points = |x0: f32, y0: f32, x1: f32, y1: f32| {
+        Rect::from_min_max(pos2(cx + x0 * unit, cy + y0 * unit) / ppp, pos2(cx + x1 * unit, cy + y1 * unit) / ppp)
+    };
+    let painter = ctx.layer_painter(LayerId::new(Order::Debug, Id::new("krub_pointer_layer")));
+    for (pad, colour) in [(1.0, Color32::WHITE), (0.0, Color32::BLACK)] {
+        for [x0, y0, x1, y1] in IBEAM {
+            painter.rect_filled(to_points(x0 - pad, y0 - pad, x1 + pad, y1 + pad), 0.0, colour);
+        }
+    }
+    true
+}
+
+/// The I-beam as filled boxes in units from the click point: the stem and the two bars.
+const IBEAM: [[f32; 4]; 3] = [[0.0, -8.0, 1.0, 9.0], [-3.0, -8.0, 4.0, -7.0], [-3.0, 8.0, 4.0, 9.0]];
 
 #[cfg(test)]
 mod tests {
@@ -216,8 +273,32 @@ mod tests {
             out.platform_output.cursor_icon
         };
         let at = Some(pos2(40.0, 40.0));
+        ctx.set_os(egui::os::OperatingSystem::Mac);
         assert_eq!(frame(Pointer::Cat, at, CursorIcon::Default), CursorIcon::None);
         assert_eq!(frame(Pointer::Cat, at, CursorIcon::Text), CursorIcon::Text, "the I-beam stays the system's");
         assert_eq!(frame(Pointer::System, at, CursorIcon::Default), CursorIcon::Default);
+    }
+
+    #[test]
+    fn on_windows_the_i_beam_is_drawn_black_for_every_pointer_choice() {
+        let ctx = Context::default();
+        ctx.set_os(egui::os::OperatingSystem::Windows);
+        let frame = |pointer: Pointer, pos: Option<Pos2>, icon: CursorIcon| {
+            let mut input = egui::RawInput::default();
+            input.events.push(pos.map_or(egui::Event::PointerGone, egui::Event::PointerMoved));
+            let mut out = ctx.run_ui(input, |ui| {
+                ui.ctx().set_cursor_icon(icon);
+                paint(ui.ctx(), pointer);
+            });
+            out.textures_delta.clear();
+            let black = out.shapes.iter().any(|s| matches!(&s.shape, egui::Shape::Rect(r) if r.fill == Color32::BLACK));
+            (out.platform_output.cursor_icon, black)
+        };
+        let at = Some(pos2(40.0, 40.0));
+        assert_eq!(frame(Pointer::System, at, CursorIcon::Text), (CursorIcon::None, true));
+        assert_eq!(frame(Pointer::Cat, at, CursorIcon::Text), (CursorIcon::None, true));
+        assert_eq!(frame(Pointer::System, at, CursorIcon::Default), (CursorIcon::Default, false), "the arrow stays the system's");
+        assert_eq!(frame(Pointer::System, at, CursorIcon::PointingHand), (CursorIcon::PointingHand, false));
+        assert_eq!(frame(Pointer::System, None, CursorIcon::Text), (CursorIcon::Text, false), "nothing drawn outside the window");
     }
 }

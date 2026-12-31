@@ -247,6 +247,31 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private val insertTextFromFileLauncher = registerForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            val s = activeSession ?: return@registerForActivityResult
+            lifecycleScope.launch {
+                runCatching {
+                    val name = withContext(Dispatchers.IO) {
+                        DocumentStorage.resolveDisplayName(this@MainActivity, uri)
+                    }
+                    val bytes = DocumentStorage.readUriBytes(this@MainActivity, uri)
+                    withContext(Dispatchers.Default) {
+                        s.insertTextFromFileBytes(name, bytes)
+                    }
+                    name
+                }.onSuccess { name ->
+                    editorRefreshTick++
+                    toast("แทรกเนื้อหาจาก \"$name\" เรียบร้อยแล้ว")
+                }.onFailure { err ->
+                    toast("แทรกเนื้อหาจากไฟล์ไม่สำเร็จ: ${err.message}")
+                }
+            }
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
@@ -284,6 +309,9 @@ class MainActivity : ComponentActivity() {
                             recentDocs = recentDocs,
                             recoveryName = recoveryDraft?.first,
                             onNewDocument = { openNewBlank() },
+                            onNewFromTemplate = { templateId, defaultFileName ->
+                                openNewFromTemplate(templateId, defaultFileName)
+                            },
                             onOpenDocument = {
                                 if (fileLoadingState == null) {
                                     openDocumentLauncher.launch(
@@ -301,6 +329,10 @@ class MainActivity : ComponentActivity() {
                                 }
                             },
                             onOpenRecent = { entry -> openFromUri(Uri.parse(entry.uriString)) },
+                            onRemoveRecent = { entry ->
+                                DocumentStorage.removeRecent(this@MainActivity, entry.uriString)
+                                recentDocs = DocumentStorage.getRecents(this@MainActivity)
+                            },
                             onClearRecents = {
                                 DocumentStorage.clearRecents(this@MainActivity)
                                 recentDocs = emptyList()
@@ -396,6 +428,19 @@ class MainActivity : ComponentActivity() {
                                     onPickPicture = {
                                         pickPictureLauncher.launch(
                                             PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                                        )
+                                    },
+                                    onInsertTextFromFile = {
+                                        insertTextFromFileLauncher.launch(
+                                            arrayOf(
+                                                "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                                                "application/vnd.oasis.opendocument.text",
+                                                "application/rtf",
+                                                "text/rtf",
+                                                "text/plain",
+                                                "text/markdown",
+                                                "*/*",
+                                            )
                                         )
                                     },
                                     onImportFont = {
@@ -615,6 +660,34 @@ class MainActivity : ComponentActivity() {
             }.onFailure { err ->
                 fileLoadingState = null
                 toast("สร้างเอกสารไม่สำเร็จ: ${err.message}")
+            }
+        }
+    }
+
+    private fun openNewFromTemplate(templateId: String, defaultFileName: String) {
+        if (fileLoadingState != null) return
+        lifecycleScope.launch {
+            fileLoadingState = FileOpenProgress(defaultFileName, 35, "กำลังสร้างเอกสารจากแม่แบบ…")
+            runCatching {
+                withContext(Dispatchers.Default) {
+                    val s = DocumentSession.newFromTemplate(templateId)
+                    s to s.getState()
+                }
+            }.onSuccess { (session, state) ->
+                fileLoadingState = FileOpenProgress(defaultFileName, 100, "พร้อมใช้งาน")
+                activeSession = session
+                activeEditorState = state
+                activeDocName = defaultFileName
+                activeSaveUri = null
+                vm.editorUserZoom = 1.0f
+                vm.editorIsViewOnly = false
+                DocumentStorage.discardRecoveryDraft(this@MainActivity)
+                recoveryDraft = null
+                fileLoadingState = null
+                currentScreen = Screen.EDITOR
+            }.onFailure { err ->
+                fileLoadingState = null
+                toast("สร้างจากแม่แบบไม่สำเร็จ: ${err.message}")
             }
         }
     }

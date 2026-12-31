@@ -152,6 +152,10 @@ pub struct LayoutOptions {
     /// Transient read-only line-spacing override; ignored by print/export views.
     pub read_line_spacing: Option<f32>,
     pub show_hidden: bool,
+    /// Paragraph marks are shown (Show/Hide ¶, or ¶ always on): an empty paragraph that only
+    /// carries a continuous section break then gets its own line, as in Word, so its "Section
+    /// Break (Continuous)" mark doesn't run into the text of the section after it.
+    pub show_marks: bool,
     /// Final text ("No Markup"): tracked deletions take no space and draw nothing.
     pub hide_deleted: bool,
     /// Show revisions in balloons: tracked deletions in the body take no space and draw nothing
@@ -526,8 +530,6 @@ pub struct LayoutCache {
     paras: HashMap<Key, Arc<ParaLayout>>,
     /// Narrowest and widest content of paragraphs measured for table autofit ([`Ctx::para_measured`]).
     measures: HashMap<Key, (f32, f32)>,
-    /// Laid-out margin line numbers (`1..N`), valid while `env` holds.
-    numbers: HashMap<u32, Arc<ParaLayout>>,
     /// Outlines of pictures' opaque pixels (Tight and Through wrapping), by media key, the
     /// media's bytes (address and length) and crop. Kept from one layout to the next, so each
     /// entry holds a weak reference to its bytes: their allocation isn't freed while the entry is
@@ -556,7 +558,6 @@ impl LayoutCache {
     pub fn clear(&mut self) {
         self.paras.clear();
         self.measures.clear();
-        self.numbers.clear();
         self.outlines.clear();
         self.styleref = None;
     }
@@ -678,6 +679,7 @@ struct Ctx<'a> {
     counters: Counters,
     fields: FieldCtx,
     notes_hash: u64,
+    numbers: HashMap<u32, Arc<ParaLayout>>,
     /// Automatic equation numbers so far.
     eq_count: u32,
     /// Bounds laying out text boxes inside text boxes, for the whole layout.
@@ -711,7 +713,7 @@ struct Ctx<'a> {
     /// its [`Placed::Object`] draw it and how many after are its text boxes' text, keyed by its
     /// path and offset. [`lift_floats`] moves those groups above the page's text and inline
     /// objects, as Word draws them.
-    float_groups: HashMap<(Vec<u32>, usize), (usize, usize)>,
+    float_groups: HashMap<(Vec<u32>, usize), (usize, usize, u64)>,
 }
 
 /// Picture outlines by media name, bytes (address and length) and crop ([`LayoutCache`]), each
@@ -753,9 +755,9 @@ impl Ctx<'_> {
         })
     }
 
-    /// A laid-out line number (cached across layout passes while `env` holds).
+    /// A laid-out line number (cached).
     fn number_para(&mut self, n: u32) -> Arc<ParaLayout> {
-        if let Some(p) = self.cache.numbers.get(&n) {
+        if let Some(p) = self.numbers.get(&n) {
             return p.clone();
         }
         let mut p = Paragraph::with_text(
@@ -782,10 +784,7 @@ impl Ctx<'_> {
             fit_objects: false,
         };
         let pl = Arc::new(para::layout_para(&p, &env));
-        if self.cache.numbers.len() >= 16_384 {
-            self.cache.numbers.clear();
-        }
-        self.cache.numbers.insert(n, pl.clone());
+        self.numbers.insert(n, pl.clone());
         pl
     }
 
@@ -1210,7 +1209,10 @@ fn layout_box(
                 // Pictures, shapes and text boxes: drawn, their areas and text boxes' text.
                 if !p.objects.is_empty() {
                     let at = ObjFrame { page: frame, col: (0.0, width), para_y: y, table_chr: table.map(|t| &t.chr) };
-                    let (back, front) = place_objects(ctx, story, &path, p, &pl, (0, pl.lines.len()), (0.0, y + lead), &at, &floats, depth);
+                    let (mut back, front, groups) =
+                        place_objects(ctx, story, &path, p, &pl, (0, pl.lines.len()), (0.0, y + lead), &at, &floats, depth);
+                    let n = back.len();
+                    stack_behind(&mut back, n, &groups);
                     let at = behind.min(items.len());
                     behind += back.len();
                     items.splice(at..at, back);
@@ -1535,6 +1537,9 @@ struct PageBuilder<'a> {
     /// Per page: how many items were inserted at the front of its list (behind the text), so a
     /// [`Snap`] can take them out again.
     behind: Vec<usize>,
+    /// Per page: the objects behind the text at the front of its list, as (stacking key, item
+    /// count) in list order, so they can be put in their stacking order once the page is done.
+    behind_keys: Vec<Vec<(u64, usize)>>,
     /// The bottom of the tallest column on the current page before the current one.
     max_y: f32,
     /// The bottom of the lowest line or table row placed on the current page (without the space
@@ -1552,6 +1557,9 @@ struct PageBuilder<'a> {
     /// Top of the footer of the pages being started: a footer reaching above the bottom margin
     /// pushes the body up (`f32::MAX`: no footer).
     foot_top: f32,
+    /// The lines between columns on the current page that the section now running drew: their
+    /// indices in the page's items, counted after the items behind the text.
+    col_rules: Vec<usize>,
 }
 
 /// Gap above the footnote separator and its length.
@@ -1955,6 +1963,7 @@ impl PageBuilder<'_> {
         }
         self.pages.pop();
         self.behind.pop();
+        self.behind_keys.pop();
         self.number = self.number.saturating_sub(1);
         self.after_break_mark = false;
         // The page before was aligned when it was left: nothing on it moves again.
@@ -1980,24 +1989,18 @@ impl PageBuilder<'_> {
         let mut decor = Vec::new();
         if !self.web {
             decor = page_border_rules(s);
-            // Lines between columns.
-            if s.columns.separator && s.columns.count > 1 {
-                let cols = s.column_boxes();
-                for w in cols.windows(2) {
-                    if let [(ax, aw), (bx, bw)] = w {
-                        // Midway across the space between neighbours (leftwards in an RTL section).
-                        let mid = if bx >= ax { (ax + aw + bx) / 2.0 } else { (bx + bw + ax) / 2.0 };
-                        let x = s.margin_left + s.gutter + mid;
-                        decor.push(Placed::Rule { x0: x, y0: body_top, x1: x, y1: bottom, border: Border::single(0.5) });
-                    }
-                }
-            }
         }
+        let first_rule = decor.len();
+        if !self.web {
+            decor.extend(col_rules(s, body_top, bottom));
+        }
+        self.col_rules = (first_rule..decor.len()).collect();
         self.page_items_start = decor.len();
         self.block_marks.clear();
         self.page_valign = s.valign;
         self.pages.push(Page { w, h, section: self.sect_idx, number: self.number, body, first_block, items: decor, ..Default::default() });
         self.behind.push(0);
+        self.behind_keys.push(Vec::new());
         self.col = 0;
         self.cols = s.column_boxes();
         self.top = body_top;
@@ -2013,6 +2016,25 @@ impl PageBuilder<'_> {
         self.max_y = self.top;
         self.content_bottom = self.top;
         self.cap_columns();
+    }
+    /// A continuous section starts at `top` on this page: the lines between the previous
+    /// section's columns stop there, and the new section draws its own from there down (Word
+    /// draws them in the part of the page each section holds).
+    fn start_col_rules(&mut self, top: f32) {
+        if self.web {
+            return;
+        }
+        let behind = self.behind.last().copied().unwrap_or(0);
+        let rules = std::mem::take(&mut self.col_rules);
+        let Some(pg) = self.pages.last_mut() else { return };
+        for rel in rules {
+            if let Some(Placed::Rule { y0, y1, .. }) = pg.items.get_mut(rel + behind) {
+                *y1 = y1.min(top).max(*y0);
+            }
+        }
+        let start = pg.items.len();
+        pg.items.extend(col_rules(self.sect, top, self.orig_bottom));
+        self.col_rules = (start.saturating_sub(behind)..pg.items.len().saturating_sub(behind)).collect();
     }
     /// Where the columns end on this page: the page bottom above its footnotes, or higher up
     /// when the columns are balanced.
@@ -2117,7 +2139,6 @@ fn layout_pass(
     if env != cache.env {
         cache.paras.clear();
         cache.measures.clear();
-        cache.numbers.clear();
         cache.env = env;
     }
     cache.used.clear();
@@ -2145,6 +2166,7 @@ fn layout_pass(
             ..Default::default()
         },
         notes_hash,
+        numbers: HashMap::new(),
         eq_count: 0,
         boxes: wordcraft_doc::BoxBudget::default(),
         chains: Default::default(),
@@ -2165,7 +2187,7 @@ fn layout_pass(
     ctx.mirror = doc.settings.mirror_margins && !reflow;
     ctx.quiet_marks = sections
         .windows(2)
-        .filter(|w| w[1].1.start == SectionStart::Continuous)
+        .filter(|w| !opts.show_marks && w[1].1.start == SectionStart::Continuous)
         .map(|w| w[0].0)
         .filter(|end| doc.body.get(*end).and_then(|b| b.as_para()).is_some_and(|p| p.text.is_empty()))
         .collect();
@@ -2232,6 +2254,7 @@ fn layout_pass(
         page_valign: wordcraft_doc::section::PageVAlign::Top,
         seps: NoteSeps::default(),
         behind: Vec::new(),
+        behind_keys: Vec::new(),
         max_y: 0.0,
         content_bottom: 0.0,
         balance: None,
@@ -2239,6 +2262,7 @@ fn layout_pass(
         sect_beneath: false,
         beneath: false,
         foot_top: f32::MAX,
+        col_rules: Vec::new(),
     };
     // Endnotes in document order, with the section of their reference; placed at the end of a
     // section that keeps them there, else at the end of the document.
@@ -2347,6 +2371,7 @@ fn layout_pass(
             pb.top = pb.text_bottom();
             pb.y = pb.top;
             pb.max_y = pb.top;
+            pb.start_col_rules(pb.top);
         }
         prev_turn = turn;
         pb.foot_top = foot_top;
@@ -2412,7 +2437,10 @@ fn layout_pass(
     }
     pb.carry.clear();
     let mut pages = pb.pages;
-    for p in &mut pages {
+    for (i, p) in pages.iter_mut().enumerate() {
+        if let (Some(&n), Some(groups)) = (pb.behind.get(i), pb.behind_keys.get(i)) {
+            stack_behind(&mut p.items, n, groups);
+        }
         lift_floats(&mut p.items, &ctx.float_groups);
         if let Some((_, s)) = sections.get(p.section)
             && !web
@@ -2472,6 +2500,22 @@ fn layout_pass(
     Pass::Done(lay)
 }
 
+/// The lines between the columns of section `s` from `y0` down to `y1`, when it asks for them.
+fn col_rules(s: &SectionProps, y0: f32, y1: f32) -> Vec<Placed> {
+    let mut out = Vec::new();
+    if s.columns.separator && s.columns.count > 1 && y1 > y0 {
+        let cols = s.column_boxes();
+        for w in cols.windows(2) {
+            if let [(ax, aw), (bx, bw)] = w {
+                // Midway across the space between neighbours (leftwards in an RTL section).
+                let mid = if bx >= ax { (ax + aw + bx) / 2.0 } else { (bx + bw + ax) / 2.0 };
+                let x = s.margin_left + s.gutter + mid;
+                out.push(Placed::Rule { x0: x, y0, x1: x, y1, border: Border::single(0.5) });
+            }
+        }
+    }
+    out
+}
 /// Pagination state saved before a block, to lay the blocks from there out again (balancing
 /// columns): the builder without its pages, how far its last page had got, and the walk state.
 struct Snap<'a> {
@@ -2488,9 +2532,9 @@ struct Snap<'a> {
 impl<'a> Snap<'a> {
     fn take(pb: &mut PageBuilder<'a>, ctx: &Ctx) -> Self {
         // The pages stay out of the copy: it would cost the whole document per block.
-        let (pages, behind) = (std::mem::take(&mut pb.pages), std::mem::take(&mut pb.behind));
+        let (pages, behind, keys) = (std::mem::take(&mut pb.pages), std::mem::take(&mut pb.behind), std::mem::take(&mut pb.behind_keys));
         let copy = pb.clone();
-        (pb.pages, pb.behind) = (pages, behind);
+        (pb.pages, pb.behind, pb.behind_keys) = (pages, behind, keys);
         Snap {
             pb: copy,
             pages: pb.pages.len(),
@@ -2506,19 +2550,31 @@ impl<'a> Snap<'a> {
     /// Go back to this state: drop the pages added since and what was added to the last one
     /// (appended, or inserted at the front behind the text).
     fn restore(&self, pb: &mut PageBuilder<'a>, ctx: &mut Ctx) {
-        let (mut pages, mut behind) = (std::mem::take(&mut pb.pages), std::mem::take(&mut pb.behind));
+        let (mut pages, mut behind, mut keys) = (std::mem::take(&mut pb.pages), std::mem::take(&mut pb.behind), std::mem::take(&mut pb.behind_keys));
         pages.truncate(self.pages);
         behind.truncate(self.pages);
+        keys.truncate(self.pages);
         if let Some(pg) = pages.last_mut() {
             let k = behind.last().copied().unwrap_or(0).saturating_sub(self.behind).min(pg.items.len());
             pg.items.drain(..k);
             pg.items.truncate(self.items);
+            // The groups those items were, newest first.
+            if let Some(groups) = keys.last_mut() {
+                let mut left = k;
+                let n = groups.iter().take_while(|(_, len)| {
+                    let take = left > 0;
+                    left = left.saturating_sub(*len);
+                    take
+                });
+                let n = n.count();
+                groups.drain(..n);
+            }
         }
         if let Some(b) = behind.last_mut() {
             *b = self.behind;
         }
         *pb = self.pb.clone();
-        (pb.pages, pb.behind) = (pages, behind);
+        (pb.pages, pb.behind, pb.behind_keys) = (pages, behind, keys);
         ctx.counters = self.counters.clone();
         ctx.eq_count = self.eq_count;
         ctx.fields.page = self.page_field;
@@ -3065,9 +3121,11 @@ fn place_objects(
     at: &ObjFrame,
     floats: &HashMap<usize, Rect>,
     depth: usize,
-) -> (Vec<Placed>, Vec<Placed>) {
+) -> (Vec<Placed>, Vec<Placed>, Vec<(u64, usize)>) {
     let (mut behind, mut front) = (Vec::new(), Vec::new());
-    let Some(fl) = pl.lines.get(l0) else { return (behind, front) };
+    // The groups `behind` is made of: (stacking key, item count).
+    let mut behind_groups: Vec<(u64, usize)> = Vec::new();
+    let Some(fl) = pl.lines.get(l0) else { return (behind, front, behind_groups) };
     // Objects left out of the layout (hidden, or deleted in the final text) aren't placed.
     let left_out = left_out_objects(ctx.doc, p, at.table_chr, ctx.opts.show_hidden, ctx.hide_deleted);
     // A floating object belongs to its paragraph, not to its line: Word puts it on the page the
@@ -3146,25 +3204,49 @@ fn place_objects(
                 let layer = if float.wrap == Wrap::BehindText { &mut behind } else { &mut front };
                 layer.extend(items);
             }
+            if floating && float.wrap == Wrap::BehindText {
+                let end = behind.len();
+                let start = behind_groups.iter().map(|(_, n)| n).sum::<usize>();
+                if end > start {
+                    behind_groups.push((float.stack_key(), end - start));
+                }
+            }
             if floating && float.wrap != Wrap::BehindText && story == StoryRef::Body {
                 let before = object_at.saturating_sub(group_start);
                 let after = front.len().saturating_sub(object_at + 1);
-                ctx.float_groups.insert((path.to_vec(), c.start), (before, after));
+                ctx.float_groups.insert((path.to_vec(), c.start), (before, after, float.stack_key()));
             }
         }
     }
-    (behind, front)
+    (behind, front, behind_groups)
+}
+
+/// Put the objects behind the text at the front of a page's `items` (the first `n`, made of
+/// `groups`: stacking key and item count, in list order) in their stacking order, lowest first;
+/// equal keys keep their order. Left alone when the groups don't add up to `n`.
+fn stack_behind(items: &mut Vec<Placed>, n: usize, groups: &[(u64, usize)]) {
+    if groups.len() < 2 || groups.iter().map(|(_, len)| len).sum::<usize>() != n || n > items.len() || groups.is_sorted_by_key(|(k, _)| *k) {
+        return;
+    }
+    let rest = items.split_off(n);
+    let mut taken = std::mem::take(items).into_iter();
+    let mut chunks: Vec<(u64, Vec<Placed>)> = groups.iter().map(|&(k, len)| (k, taken.by_ref().take(len).collect())).collect();
+    chunks.sort_by_key(|(k, _)| *k);
+    *items = chunks.into_iter().flat_map(|(_, c)| c).collect();
+    items.extend(rest);
 }
 
 /// Move the body's floating objects over the text (their drawing, frame and text boxes' text) to
-/// the end of a page's items, keeping their order. Items are drawn in order and hit topmost-last
-/// first, so without this an In Front of Text shape anchored in a paragraph above an inline
-/// picture's would be drawn under the picture and clicks on it would select the picture.
-fn lift_floats(items: &mut Vec<Placed>, groups: &HashMap<(Vec<u32>, usize), (usize, usize)>) {
+/// the end of a page's items, in their stacking order ([`Float::stack_key`], ties in document
+/// order). Items are drawn in order and hit topmost-last first, so without this an In Front of
+/// Text shape anchored in a paragraph above an inline picture's would be drawn under the picture
+/// and clicks on it would select the picture.
+fn lift_floats(items: &mut Vec<Placed>, groups: &HashMap<(Vec<u32>, usize), (usize, usize, u64)>) {
     if groups.is_empty() {
         return;
     }
     let mut ranges: Vec<std::ops::Range<usize>> = Vec::new();
+    let mut keys: Vec<u64> = Vec::new();
     let mut i = 0;
     while i < items.len() {
         let group = match items.get(i) {
@@ -3173,11 +3255,12 @@ fn lift_floats(items: &mut Vec<Placed>, groups: &HashMap<(Vec<u32>, usize), (usi
             }
             _ => None,
         };
-        if let Some((before, after)) = group {
+        if let Some((before, after, key)) = group {
             let start = i.saturating_sub(before);
             let end = i.saturating_add(after).saturating_add(1).min(items.len());
             if ranges.last().is_none_or(|r| r.end <= start) {
                 ranges.push(start..end);
+                keys.push(key);
                 i = end;
                 continue;
             }
@@ -3188,11 +3271,16 @@ fn lift_floats(items: &mut Vec<Placed>, groups: &HashMap<(Vec<u32>, usize), (usi
         return;
     }
     let mut keep = Vec::with_capacity(items.len());
-    let mut top = Vec::new();
+    let mut groups: Vec<(u64, Vec<Placed>)> = keys.into_iter().map(|k| (k, Vec::new())).collect();
     for (i, it) in std::mem::take(items).into_iter().enumerate() {
-        if ranges.iter().any(|r| r.contains(&i)) { top.push(it) } else { keep.push(it) }
+        match ranges.iter().position(|r| r.contains(&i)).and_then(|g| groups.get_mut(g)) {
+            Some((_, g)) => g.push(it),
+            None => keep.push(it),
+        }
     }
-    keep.extend(top);
+    // Stable: equal keys keep document order.
+    groups.sort_by_key(|(k, _)| *k);
+    keep.extend(groups.into_iter().flat_map(|(_, g)| g));
     *items = keep;
 }
 
@@ -3216,7 +3304,8 @@ fn para_notes(doc: &Document, p: &Paragraph, pl: &ParaLayout) -> Vec<(usize, u32
 
 /// Place a body paragraph. An empty paragraph that only carries a section break before a
 /// continuous section takes no room (Word for Windows: the text after it follows right on, and
-/// columns balanced above it don't count it).
+/// columns balanced above it don't count it), unless paragraph marks are shown: then it keeps its
+/// line, as Word shows it, so the break's mark has a line of its own.
 fn place_para(ctx: &mut Ctx, pb: &mut PageBuilder, p: &Paragraph, block: usize, body_top: f32) {
     if !pb.web && ctx.quiet_marks.binary_search(&block).is_ok() {
         // Its (empty) line stays where the text ended, even at the bottom of a full column.
@@ -3598,7 +3687,7 @@ fn place_para_in_flow(ctx: &mut Ctx, pb: &mut PageBuilder, p: &Paragraph, block:
             para_y: if pb.web { y } else { anchor_y },
             table_chr: None,
         };
-        let (behind, front) = place_objects(ctx, StoryRef::Body, &[block as u32], p, &pl, (l0, l1), (x, y), &at, &float_rects, 0);
+        let (behind, front, behind_groups) = place_objects(ctx, StoryRef::Body, &[block as u32], p, &pl, (l0, l1), (x, y), &at, &float_rects, 0);
         items.extend(front);
         // Line numbers in the left margin.
         if let Some(ln) = pb.sect.line_numbers.clone().filter(|_| !pb.web && pl.rp.style != "Header" && !pl.rp.suppress_line_numbers)
@@ -3636,6 +3725,9 @@ fn place_para_in_flow(ctx: &mut Ctx, pb: &mut PageBuilder, p: &Paragraph, block:
         }
         if let Some(b) = pb.behind.last_mut() {
             *b += n_behind;
+        }
+        if let Some(keys) = pb.behind_keys.last_mut() {
+            keys.splice(0..0, behind_groups);
         }
         if let (Some(f), Some(l)) = (pl.lines.get(l0), pl.lines.get(l1 - 1)) {
             pb.y = y + (l.top + l.height - f.top);
@@ -3739,7 +3831,7 @@ fn place_outline_para(ctx: &mut Ctx, pb: &mut PageBuilder, p: &Paragraph, block:
         para_y: y,
         table_chr: None,
     };
-    let (behind, front) = place_objects(ctx, StoryRef::Body, &[block as u32], &q, &pl, (0, l1), (x, y), &at, &HashMap::new(), 0);
+    let (behind, front, _) = place_objects(ctx, StoryRef::Body, &[block as u32], &q, &pl, (0, l1), (x, y), &at, &HashMap::new(), 0);
     items.extend(front);
     let children = level < outline::BODY && outline::has_children(&o.levels, block);
     // Collapsed, or with something under it hidden by Show Level: the wavy line says so.
@@ -3869,6 +3961,9 @@ fn place_table(ctx: &mut Ctx, pb: &mut PageBuilder, t: &wordcraft_doc::Table, bl
     }
     // A table in the text flow starts below the floating objects in its way.
     below_floats(pb, pb.col_x() + tl.x, pb.col_x() + tl.x + tl.width);
+    let cont_cap = (!t.props.continued_caption_disabled)
+        .then(|| continued_caption_layout(ctx, block, t.props.continued_caption_suffix.as_deref(), width))
+        .flatten();
     let header_rows: Vec<usize> = (0..t.rows.len()).take_while(|r| t.rows.get(*r).is_some_and(|row| row.props.header)).collect();
     let mut header_repeats = 0usize;
     let header_cost = header_rows.iter().filter_map(|i| tl.rows.get(*i)).map(|r| r.items.len().max(1)).fold(0, usize::saturating_add);
@@ -3934,6 +4029,26 @@ fn place_table(ctx: &mut Ctx, pb: &mut PageBuilder, t: &wordcraft_doc::Table, bl
                 None => {}
             }
             pb.advance(block, body_top);
+            // Place continued table caption (e.g. "ตารางที่ 1 (ต่อ)") above repeated headers.
+            if let Some((ref cap_pl, cap_h)) = cont_cap {
+                let (x, y) = (pb.col_x(), pb.y);
+                if let Some(pg) = pb.page()
+                    && !cap_pl.lines.is_empty()
+                {
+                    pg.items.push(Placed::Lines {
+                        story: DECOR_STORY,
+                        path: Path::default(),
+                        para: cap_pl.clone(),
+                        l0: 0,
+                        l1: cap_pl.lines.len(),
+                        x,
+                        y,
+                        turn: TextDirection::Horizontal,
+                    });
+                }
+                pb.y += cap_h;
+                pb.content_bottom = pb.content_bottom.max(pb.y);
+            }
             // Repeat header rows, up to this table's cap.
             if !header_rows.contains(&ri) && header_repeats.saturating_add(header_cost) <= MAX_HEADER_ITEMS {
                 header_repeats += header_cost;
@@ -3947,6 +4062,86 @@ fn place_table(ctx: &mut Ctx, pb: &mut PageBuilder, t: &wordcraft_doc::Table, bl
         place(pb, last);
         table_notes(ctx, pb, &last.items);
     }
+}
+
+/// Extract the short caption (e.g. "ตารางที่ 1" or "Table 3.1") from the paragraph immediately
+/// before a table (skipping a single blank paragraph if present) and synthesize a continued
+/// caption layout with `suffix` (e.g. "ตารางที่ 1 (ต่อ)").
+fn continued_caption_layout(ctx: &mut Ctx, block: usize, custom_suffix: Option<&str>, width: f32) -> Option<(Arc<ParaLayout>, f32)> {
+    let mut idx = block.checked_sub(1)?;
+    let cap = match &**ctx.doc.body.get(idx)? {
+        Block::Para(p) if p.text.trim().is_empty() && p.objects.is_empty() => {
+            idx = idx.checked_sub(1)?;
+            let Block::Para(p2) = &**ctx.doc.body.get(idx)? else { return None };
+            p2
+        }
+        Block::Para(p) => p,
+        _ => return None,
+    };
+    let short = extract_short_caption(cap)?;
+    let suffix = custom_suffix
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| if short.to_ascii_lowercase().starts_with("table") { "(Continue)" } else { "(ต่อ)" });
+    let mut props = cap.props.clone();
+    props.space_before = Some(0.0);
+    let char_props = cap.runs.first().map(|r| r.props.clone()).unwrap_or_default();
+    let mut synth = Paragraph::with_text(&format!("{short} {suffix}"), char_props);
+    synth.props = props;
+    let pl = Arc::new(para::layout_para(&synth, &ctx.para_env(width, None, None, &[], 0)));
+    let line_h = pl.lines.last().map(|l| l.height).unwrap_or(16.0);
+    let h = pl.height + pl.rp.space_after.max(line_h);
+    Some((pl, h))
+}
+
+/// Pull the label + number from a table caption paragraph (up to its `SEQ` field, or a leading
+/// `ตารางที่ N` / `Table N` pattern for manually typed captions).
+fn extract_short_caption(cap: &Paragraph) -> Option<String> {
+    let mut buf = String::new();
+    let mut oi = 0usize;
+    for ch in cap.text.chars() {
+        if ch == wordcraft_doc::para::OBJ {
+            if let Some(InlineObject::Field { instr, result, .. }) = cap.objects.get(oi) {
+                buf.push_str(result);
+                if instr.trim_start().to_ascii_uppercase().starts_with("SEQ") {
+                    let s = buf.trim().trim_end_matches([':', '.', '-', '–', '—']).trim();
+                    if !s.is_empty() {
+                        return Some(s.to_string());
+                    }
+                }
+            }
+            oi += 1;
+        } else {
+            buf.push(ch);
+        }
+    }
+    let trimmed = buf.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    // Fallback for manually typed captions: "ตารางที่ 1 ...", "ตาราง 1.2 ...", "Table 1 ..."
+    for prefix in ["ตารางที่", "ตาราง", "Table", "table", "TABLE"] {
+        if let Some(rest) = trimmed.strip_prefix(prefix) {
+            let after_ws = rest.trim_start();
+            let num_len = after_ws
+                .char_indices()
+                .take_while(|(_, c)| c.is_ascii_digit() || ('\u{0E50}'..='\u{0E59}').contains(c) || matches!(c, '.' | '-' | '–'))
+                .last()
+                .map(|(i, c)| i + c.len_utf8())
+                .unwrap_or(0);
+            if num_len > 0 {
+                let num = after_ws[..num_len].trim_end_matches(['.', '-', '–']);
+                if !num.is_empty() {
+                    return Some(format!("{prefix} {num}"));
+                }
+            }
+        }
+    }
+    // If styled as Caption, fall back to the full caption text.
+    if cap.props.style.as_deref().is_some_and(|s| s.eq_ignore_ascii_case("Caption")) {
+        return Some(trimmed.to_string());
+    }
+    None
 }
 
 /// Footnotes referenced in the cell lines of a placed table row (or part of one) go to the

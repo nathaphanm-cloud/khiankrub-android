@@ -12,7 +12,8 @@ use std::sync::Arc;
 
 use serde_json::{Value, json};
 use wordcraft_doc::edit::Fragment;
-use wordcraft_doc::{Block, Document, Paragraph};
+use wordcraft_doc::para::{Anchor, OBJ};
+use wordcraft_doc::{Block, Document, Paragraph, Pos};
 
 use super::{delete_selection, sel_result};
 use crate::{CmdError, CmdResult, CommandSpec, Selection, Session, p};
@@ -139,7 +140,7 @@ fn paste_special(s: &mut Session, v: &Value) -> CmdResult {
         "html" => adopt(s, wordcraft_formats::html::import(html_fragment(&src))),
         _ => adopt(s, wordcraft_formats::rtf::import(src.as_bytes()).map_err(|e| CmdError::Failed(format!("bad RTF: {e}")))?),
     };
-    insert(s, frag)?;
+    insert_pasted(s, frag)?;
     let mut r = sel_result(s)?;
     r["pastedAs"] = json!(fmt);
     Ok(r)
@@ -178,6 +179,11 @@ fn has_content(d: &Document) -> bool {
 /// [`MAX_PASTE_BYTES`], or it holds nothing to paste (the caller pastes the text then).
 pub fn rich_fragment(s: &mut Session, v: &Value) -> Option<Fragment> {
     let fits = |k: &str| p::str(v, k).filter(|t| !t.trim().is_empty() && t.len() <= MAX_PASTE_BYTES);
+    // A copy from another KhianKrub window: its paragraphs as they are, with their lists and
+    // styles (a multilevel list keeps its numbers and levels).
+    if let Some(d) = fits("html").and_then(read_clip_payload).filter(has_content) {
+        return Some(adopt(s, d));
+    }
     let doc = fits("html").map(|html| wordcraft_formats::html::import(html_fragment(html)));
     let doc = match doc.filter(has_content) {
         Some(d) => d,
@@ -246,6 +252,109 @@ pub fn merge_formatting(s: &Session, frag: &mut Fragment) {
             }
             p.touch();
         });
+    }
+}
+
+/// How far a pasted floating object steps right and down from one already in its place (points),
+/// so the copy shows, as Word does: pasting again steps again.
+pub const FLOAT_PASTE_STEP: f32 = 12.0;
+/// Most steps one pasted object takes.
+const FLOAT_PASTE_MAX_STEPS: u32 = 40;
+
+/// Paste `frag` the way Word does around floating objects: a selected floating picture or shape
+/// (any wrap but In Line with Text) stays, the paste going in just after it; a pasted floating
+/// object that would land exactly on another steps down and right until it is clear; and a lone
+/// pasted floating object ends up selected. Anything else pastes as [`insert`] does.
+pub fn insert_pasted(s: &mut Session, frag: Fragment) -> Result<(), CmdError> {
+    let kept = super::objects::object_selection(s).filter(|(_, o)| o.is_floating()).map(|(at, _)| at);
+    if let Some(at) = kept {
+        s.sel = Selection::caret(Pos { off: at.off + OBJ.len_utf8(), ..at });
+    }
+    let (start, _) = s.sel.ordered();
+    insert(s, frag)?;
+    let end = s.sel.focus.clone();
+    let pasted = step_pasted_floats(s, &start, &end);
+    if let [at] = pasted.as_slice()
+        && *at == start
+        && end.path == at.path
+        && end.off == at.off + OBJ.len_utf8()
+    {
+        s.sel = Selection { anchor: at.clone(), focus: end };
+    }
+    Ok(())
+}
+
+/// The floating drawings pasted between `start` and `end`, each moved clear of the objects
+/// already there (see [`FLOAT_PASTE_STEP`]).
+fn step_pasted_floats(s: &mut Session, start: &Pos, end: &Pos) -> Vec<Pos> {
+    let mut pasted = Vec::new();
+    if start.story != end.story {
+        return pasted;
+    }
+    for path in s.doc.paths_between(start, end) {
+        let Some(p) = s.doc.para(start.story, &path) else { continue };
+        for off in p.object_offsets() {
+            if (path == start.path && off < start.off) || (path == end.path && off >= end.off) {
+                continue;
+            }
+            if p.object_at(off).is_some_and(|o| o.is_drawing() && o.is_floating()) {
+                pasted.push(Pos { story: start.story, path: path.clone(), off });
+            }
+        }
+    }
+    for at in &pasted {
+        step_clear(s, at, &pasted);
+    }
+    pasted
+}
+
+/// Move the floating object at `at` down and right by [`FLOAT_PASTE_STEP`] while another
+/// floating object (not one of `pasted`) sits at the same offsets from the same anchors: in the
+/// same paragraph, or anywhere in the story for one placed on the page rather than by its
+/// paragraph. An object placed by alignment (centred, say) keeps its place.
+fn step_clear(s: &mut Session, at: &Pos, pasted: &[Pos]) {
+    let Some(f) = s.doc.para_at(at).and_then(|p| p.object_at(at.off)).and_then(|o| o.frame()).map(|(_, _, f)| f.clone()) else {
+        return;
+    };
+    if f.h_align.is_some() || f.v_align.is_some() {
+        return;
+    }
+    let on_page = !matches!(f.v_rel, Anchor::Paragraph | Anchor::Line) && f.h_rel != Anchor::Character;
+    let paths = if on_page { s.doc.para_paths(at.story) } else { vec![at.path.clone()] };
+    let mut taken: Vec<(f32, f32)> = Vec::new();
+    for path in paths {
+        let Some(p) = s.doc.para(at.story, &path) else { continue };
+        for off in p.object_offsets() {
+            let here = Pos { story: at.story, path: path.clone(), off };
+            if pasted.contains(&here) {
+                continue;
+            }
+            if let Some((_, _, g)) = p.object_at(off).filter(|o| o.is_floating()).and_then(|o| o.frame())
+                && g.h_rel == f.h_rel
+                && g.v_rel == f.v_rel
+                && g.h_align.is_none()
+                && g.v_align.is_none()
+            {
+                taken.push((g.x, g.y));
+            }
+        }
+    }
+    let (mut x, mut y) = (f.x, f.y);
+    let mut steps = 0;
+    while steps < FLOAT_PASTE_MAX_STEPS && taken.iter().any(|(tx, ty)| (tx - x).abs() < 0.5 && (ty - y).abs() < 0.5) {
+        x += FLOAT_PASTE_STEP;
+        y += FLOAT_PASTE_STEP;
+        steps += 1;
+    }
+    if steps == 0 {
+        return;
+    }
+    if let Ok(p) = s.doc.para_mut(at.story, &at.path) {
+        if let Some(g) = p.object_at_mut(at.off).and_then(|o| o.float_mut()) {
+            g.x = x;
+            g.y = y;
+        }
+        p.touch();
     }
 }
 
@@ -460,7 +569,98 @@ fn adopt(s: &mut Session, src: Document) -> Fragment {
         remap_table_changes(b, 0, &rev);
     }
     unlink_sections(&mut blocks);
-    // Text box stories the imported shapes show; pasting gives each a new story of its own.
-    let parts = src.parts.into_iter().filter(|(_, p)| p.kind == wordcraft_doc::PartKind::TextBox).collect();
-    Fragment { blocks, parts }
+    // Text box stories the imported shapes show and the text of its comments; pasting gives each
+    // a new story of its own.
+    let kept = [wordcraft_doc::PartKind::TextBox, wordcraft_doc::PartKind::Comment];
+    let parts = src.parts.into_iter().filter(|(_, p)| kept.contains(&p.kind)).collect();
+    Fragment { blocks, parts, comments: src.comments }
+}
+
+/// Where a copy's own content starts in its HTML: a comment other programs ignore.
+const CLIP_MARK: &str = "<!--KhianKrubClip1:";
+/// Largest copy carried in the HTML as itself (base64); a larger one pastes from the HTML.
+const MAX_CLIP_PAYLOAD: usize = 8 << 20;
+
+/// A copy as a document of its own, for the system clipboard: the copied blocks with the source
+/// document's lists, styles, the pictures they show, their text boxes and comments, so the HTML and RTF
+/// carry the numbering and paragraph styles and another window can paste it as it is.
+pub fn clip_document(src: &Document, f: &Fragment) -> Document {
+    let mut d = f.to_document();
+    d.numbering = src.numbering.clone();
+    d.styles = src.styles.clone();
+    d.parts = f.parts.clone();
+    d.comments = f.comments.clone();
+    let mut blocks = f.blocks.clone();
+    for b in &mut blocks {
+        each_para(b, 0, &mut |p| {
+            for o in &p.objects {
+                if let wordcraft_doc::InlineObject::Image { media, .. } = o
+                    && let Some(data) = src.media.get(media.as_str())
+                {
+                    d.media.insert(media.clone(), data.clone());
+                }
+            }
+        });
+    }
+    d
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct ClipPayload {
+    doc: Document,
+    /// Pictures, base64, by media key (kept out of `doc`, where they would be number arrays).
+    media: BTreeMap<String, String>,
+}
+
+/// The copy itself as an HTML comment to put after its HTML. A copy too large to carry leaves
+/// the mark alone (pasted from the HTML then), so a browser tab still knows the HTML is a
+/// KhianKrub copy when it has no text ([`is_clip_html`]: a picture copied alone).
+pub fn clip_payload(d: &Document) -> String {
+    let mut doc = d.clone();
+    let media = std::mem::take(&mut doc.media).into_iter().map(|(k, v)| (k, super::insert::base64_encode(&v))).collect();
+    let Ok(json) = serde_json::to_vec(&ClipPayload { doc, media }) else { return format!("{CLIP_MARK}-->") };
+    if json.len() > MAX_CLIP_PAYLOAD / 4 * 3 {
+        return format!("{CLIP_MARK}-->");
+    }
+    format!("{CLIP_MARK}{}-->", super::insert::base64_encode(&json))
+}
+
+/// A copy kept for later as one string (a saved stamp or Quick Part, STAMP.2): as
+/// [`clip_payload`], without the source's styles (the copy's own formatting is direct, and the
+/// document it goes into has its own), so the settings that keep it stay small. `None` when it is
+/// too large to keep.
+pub fn keep_payload(src: &Document, f: &Fragment) -> Option<String> {
+    let mut d = clip_document(src, f);
+    d.styles = Document::new().styles;
+    let out = clip_payload(&d);
+    (out.len() > CLIP_MARK.len() + 3).then_some(out)
+}
+
+/// What [`keep_payload`] kept, as a fragment of this document (its pictures added, its lists
+/// renumbered). `None` when the string isn't one.
+pub fn kept_fragment(s: &mut Session, payload: &str) -> Option<Fragment> {
+    read_clip_payload(payload).map(|d| adopt(s, d))
+}
+
+/// Whether this HTML is a copy a KhianKrub window made ([`clip_payload`]).
+pub fn is_clip_html(html: &str) -> bool {
+    html.contains(CLIP_MARK)
+}
+
+/// The copy a KhianKrub window put in its HTML ([`clip_payload`]), if this HTML carries one.
+fn read_clip_payload(html: &str) -> Option<Document> {
+    let at = html.find(CLIP_MARK)?.checked_add(CLIP_MARK.len())?;
+    let rest = html.get(at..)?;
+    let b64 = rest.get(..rest.find("-->")?)?;
+    if b64.len() > MAX_CLIP_PAYLOAD {
+        return None;
+    }
+    let json = super::insert::base64_decode(b64)?;
+    let ClipPayload { mut doc, media } = serde_json::from_slice(&json).ok()?;
+    for (k, v) in media {
+        if let Some(bytes) = super::insert::base64_decode(&v) {
+            doc.media.insert(k, Arc::new(bytes));
+        }
+    }
+    Some(doc)
 }

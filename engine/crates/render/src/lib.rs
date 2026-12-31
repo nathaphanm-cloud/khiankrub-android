@@ -19,13 +19,13 @@ use wordcraft_metafile::{Item, Picture, PlacedItem, Seg};
 mod color_glyph;
 pub mod icon_lib;
 
-/// Worker threads for rasterising (0 on the web and Android, avoiding per-page Rayon ThreadPool spawn/join overhead).
+/// Worker threads for rasterising (0 on the web, where there are no threads).
 pub fn default_threads() -> u16 {
-    #[cfg(any(target_arch = "wasm32", target_os = "android"))]
+    #[cfg(target_arch = "wasm32")]
     {
         0
     }
-    #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+    #[cfg(not(target_arch = "wasm32"))]
     {
         std::thread::available_parallelism().map(|n| (n.get().saturating_sub(1)).clamp(1, 8) as u16).unwrap_or(2)
     }
@@ -566,24 +566,6 @@ pub fn render_page(doc: &Document, page: &Page, scale: f32, opts: &RenderOptions
     render_region(doc, page, w, h, Affine::scale(scale as f64), opts)
 }
 
-/// Render a horizontal pixel band `[y_offset_px .. y_offset_px + band_height_px]` of `page` at `scale`.
-pub fn render_page_band(
-    doc: &Document,
-    page: &Page,
-    scale: f32,
-    y_offset_px: u32,
-    band_height_px: u32,
-    opts: &RenderOptions,
-) -> Rendered {
-    let scale = if scale.is_finite() && scale > 0.0 { scale } else { 1.0 };
-    let w = ((page.w * scale).ceil() as u32).clamp(1, MAX_SIDE);
-    let full_h = ((page.h.min(1e6) * scale).ceil() as u32).clamp(1, MAX_SIDE);
-    let y0 = y_offset_px.min(full_h.saturating_sub(1));
-    let h = band_height_px.clamp(1, full_h.saturating_sub(y0).max(1));
-    let view = Affine::scale(scale as f64).then_translate(kurbo::Vec2::new(0.0, -(y0 as f64)));
-    render_region(doc, page, w, h, view, opts)
-}
-
 /// Render a page into a `w`×`h` raster with `view` (page points → pixels).
 pub fn render_region(doc: &Document, page: &Page, w: u32, h: u32, view: Affine, opts: &RenderOptions) -> Rendered {
     let (w16, h16) = (w.clamp(1, MAX_SIDE) as u16, h.clamp(1, MAX_SIDE) as u16);
@@ -594,8 +576,14 @@ pub fn render_region(doc: &Document, page: &Page, w: u32, h: u32, view: Affine, 
     draw_page_picture(&mut ctx, doc, page, view);
     let items = page_display(doc, page, &opts.display);
     let visible = view.inverse().transform_rect_bbox(kurbo::Rect::new(0.0, 0.0, w16 as f64, h16 as f64)).inflate(40.0, 40.0);
+    if let Some(marks) = &doc.settings.official_marks {
+        draw_official_marks(&mut ctx, view, page, marks, opts);
+    }
     if let Some(wm) = &doc.settings.watermark {
-        draw_watermark(&mut ctx, view, page, wm, opts);
+        match &wm.picture {
+            Some(pic) => draw_watermark_picture(&mut ctx, doc, view, page, pic, &visible, opts),
+            None => draw_watermark(&mut ctx, view, page, wm, opts),
+        }
     }
     for it in &items {
         draw(&mut ctx, doc, it, view, &visible, opts);
@@ -704,25 +692,84 @@ pub fn render_text_line(face: &wordcraft_fonts::FontFace, text: &str, size: f32,
     Rendered { width: w16 as u32, height: h16 as u32, pixels }
 }
 
+/// A picture watermark: centred in the page's text area at [`WatermarkPicture::size_in`], pale
+/// when washed out. Drawn like a picture in the text, so the same decoding limits apply.
+fn draw_watermark_picture(
+    ctx: &mut RenderContext,
+    doc: &Document,
+    view: Affine,
+    page: &Page,
+    pic: &wordcraft_doc::WatermarkPicture,
+    visible: &kurbo::Rect,
+    opts: &RenderOptions,
+) {
+    if !doc.media.contains_key(&pic.media) {
+        return;
+    }
+    let b = page.body;
+    let (w, h) = pic.size_in(b.w, b.h);
+    let (cx, cy) = (b.x + b.w / 2.0, b.y + b.h / 2.0);
+    if !(cx.is_finite() && cy.is_finite()) {
+        return;
+    }
+    let rect = wordcraft_geom::Rect::new(cx - w / 2.0, cy - h / 2.0, w, h);
+    let it = Draw::Image { rect, media: pic.media.clone(), crop: [0.0; 4], alpha: pic.alpha(), alt: String::new() };
+    draw(ctx, doc, &it, view, visible, opts);
+}
+
+/// The secrecy and urgency stamps ([`wordcraft_doc::OfficialMarks`]): bold red type in the
+/// page's top and bottom margins, emboldened when the font has no bold face.
+fn draw_official_marks(ctx: &mut RenderContext, view: Affine, page: &Page, marks: &wordcraft_doc::OfficialMarks, opts: &RenderOptions) {
+    use wordcraft_doc::OfficialMarks;
+    let b = page.body;
+    for (text, place) in marks.marks() {
+        let text: String = text.chars().take(40).collect();
+        let face = wordcraft_fonts::word::face_for_text_styled(OfficialMarks::FONT, &text, true);
+        let glyphs = wordcraft_fonts::shape(&face, &text, &[], |c| c);
+        let upem = face.upem.max(1.0);
+        let size = OfficialMarks::SIZE as f64;
+        let k = size / upem;
+        let width: f64 = glyphs.iter().map(|g| g.x_advance as f64).sum::<f64>() * k;
+        if !width.is_finite() || width <= 0.0 {
+            continue;
+        }
+        let (x0, y) = OfficialMarks::origin(place, width as f32, page.h.min(2000.0), (b.x, b.y, b.w, b.h));
+        ctx.set_paint(color(opts.ink(OfficialMarks::COLOR), 1.0));
+        let db = FontDb::global();
+        let embolden = face.weight < 600.0;
+        let mut x = x0 as f64;
+        for g in &glyphs {
+            let o = db.outline(&face, g.gid);
+            let at = view * Affine::translate((x + g.x_offset as f64 * k, y as f64 - g.y_offset as f64 * k)) * Affine::scale(k);
+            ctx.set_transform(at);
+            ctx.fill_path(&o);
+            if embolden {
+                ctx.set_stroke(kurbo::Stroke::new(upem * 0.03));
+                ctx.stroke_path(&o);
+            }
+            x += g.x_advance as f64 * k;
+        }
+    }
+}
+
 fn draw_watermark(ctx: &mut RenderContext, view: Affine, page: &Page, wm: &wordcraft_doc::Watermark, opts: &RenderOptions) {
-    let r = wordcraft_fonts::word::resolve(&wm.font, false, false);
-    let face = r.face;
-    let glyphs = wordcraft_fonts::shape(&face, &wm.text, &[], |c| c);
+    let text: String = wm.text.chars().take(200).collect();
+    let face = wordcraft_fonts::word::face_for_text(&wm.font, &text);
+    let glyphs = wordcraft_fonts::shape(&face, &text, &[], |c| c);
     let upem = face.upem.max(1.0);
     let raw_w: f64 = glyphs.iter().map(|g| g.x_advance as f64).sum::<f64>() / upem;
-    if raw_w <= 0.0 {
+    if raw_w <= 0.0 || !raw_w.is_finite() {
         return;
     }
     // The document page, not a Print Markup area beside it.
     let pw = (page.w - page.markup.max(0.0)).max(1.0) as f64;
-    let diag = if wm.diagonal { (pw.powi(2) + (page.h.min(2000.0) as f64).powi(2)).sqrt() } else { pw };
-    let size = (diag * 0.5 / raw_w).min(200.0);
+    let size = wm.font_size(raw_w as f32, pw as f32, page.h) as f64;
     let k = size / upem;
     let angle = if wm.diagonal { -((page.h.min(2000.0) as f64) / pw).atan() } else { 0.0 };
     let base = Affine::translate((pw / 2.0, page.h.min(2000.0) as f64 / 2.0))
         * Affine::rotate(angle)
         * Affine::translate((-raw_w * size / 2.0, size * 0.35));
-    ctx.set_paint(color(opts.ink(wm.color), if wm.semitransparent { 0.35 } else { 0.8 }));
+    ctx.set_paint(color(opts.ink(wm.color), wm.alpha()));
     let db = FontDb::global();
     let mut x = 0.0;
     for g in &glyphs {
@@ -932,9 +979,9 @@ fn draw(ctx: &mut RenderContext, doc: &Document, it: &Draw, view: Affine, visibl
                 return;
             };
             let (pw, ph) = (pm.width().max(1) as f64, pm.height().max(1) as f64);
-            let [cl, ct, cr, cb] = crop.map(|v| if v.is_finite() { v.clamp(0.0, 0.95) as f64 } else { 0.0 });
-            let vis_w = (1.0 - cl - cr).max(0.05);
-            let vis_h = (1.0 - ct - cb).max(0.05);
+            let [cl, ct, cr, cb] = wordcraft_geom::crop_limited(*crop);
+            let (vis_w, vis_h) = (f64::from(wordcraft_geom::crop_visible(cl, cr)), f64::from(wordcraft_geom::crop_visible(ct, cb)));
+            let (cl, ct) = (f64::from(cl), f64::from(ct));
             let sx = r.width() / (pw * vis_w);
             let sy = r.height() / (ph * vis_h);
             ctx.set_transform(view);
@@ -1770,6 +1817,39 @@ mod tests {
         let left = img.pixel((rect.x + rect.w * 0.25) as u32, y);
         assert!(right[0] > 200 && right[1] < 60 && right[2] < 60, "right half should be red: {right:?}");
         assert!(left[..3].iter().all(|c| *c > 200), "left half should be paper, not the grey box: {left:?}");
+    }
+
+    /// A crop far past half shows just the part that's left, filling the frame.
+    #[test]
+    fn a_heavily_cropped_picture_shows_only_the_kept_part() {
+        // Red everywhere but a blue block over 96–98 % across and 2–4 % down: that block is kept.
+        let img = image::RgbaImage::from_fn(200, 200, |x, y| {
+            if (192..196).contains(&x) && (4..8).contains(&y) { image::Rgba([0, 0, 255, 255]) } else { image::Rgba([255, 0, 0, 255]) }
+        });
+        let mut png = std::io::Cursor::new(Vec::new());
+        img.write_to(&mut png, image::ImageFormat::Png).unwrap();
+        let mut d = Document::new();
+        let media = d.add_media(png.into_inner(), "png");
+        let mut p = wordcraft_doc::Paragraph::new();
+        let crop = [0.96, 0.02, 0.02, 0.96];
+        let obj =
+            wordcraft_doc::para::InlineObject::Image { media, w: 70.0, h: 70.0, alt: String::new(), float: Default::default(), crop, ole: None };
+        p.insert_object(0, obj, &Default::default()).unwrap();
+        d.body = vec![wordcraft_doc::para_block(p)];
+        let l = layout(&d, &mut LayoutCache::new(), &LayoutOptions::default());
+        let opts = RenderOptions::default();
+        let rect = page_display(&d, &l.pages[0], &opts.display)
+            .iter()
+            .find_map(|i| match i {
+                Draw::Image { rect, .. } => Some(*rect),
+                _ => None,
+            })
+            .expect("a picture on the page");
+        let img = render_page(&d, &l.pages[0], 1.0, &opts);
+        for (fx, fy) in [(0.25, 0.25), (0.5, 0.5), (0.75, 0.75)] {
+            let px = img.pixel((rect.x + rect.w * fx) as u32, (rect.y + rect.h * fy) as u32);
+            assert!(px[2] > 200 && px[0] < 60, "blue at {fx},{fy}: {px:?}");
+        }
     }
 
     #[test]

@@ -24,8 +24,13 @@ fn qat_button(ui: &mut Ui, app: &mut WordApp, icon: &str, tip: &str, id: &str, e
 }
 
 /// Commands the Quick Access Toolbar's menu offers to show or hide with one click (#376).
-const QAT_MENU: [&str; 10] =
-    ["file.new", "file.open", "file.save", "file.print", "edit.undo", "edit.redo", "edit.repeat", "review.spelling", "view.readMode", "insert.table"];
+/// Repeat is left out (RIBBON.2, owner 2026-12-06): beside Redo (ทำซ้ำ) it read as a duplicate; it
+/// is still in More Commands….
+/// Room the status bar keeps on its right for Focus, the view buttons and zoom (pt).
+const STATUS_RIGHT_CONTROLS: f32 = 400.0;
+
+const QAT_MENU: [&str; 9] =
+    ["file.new", "file.open", "file.save", "file.print", "edit.undo", "edit.redo", "review.spelling", "view.readMode", "insert.table"];
 
 /// Match the toolbar's enabled state for keyboard activation too.
 pub(crate) fn qat_enabled(app: &WordApp, id: &str) -> bool {
@@ -50,7 +55,13 @@ fn quick_access(ui: &mut Ui, app: &mut WordApp) {
             _ => app.session.registry.get(id).map(|s| tl!(s.label).to_string()).unwrap_or_default(),
         };
         let enabled = qat_enabled(app, id);
-        let resp = qat_button(ui, app, crate::widgets::command_icon(id), &tip, id, enabled);
+        let icon = crate::widgets::command_icon(id);
+        let resp = if id == "edit.undo" {
+            let hover = Tokens::of(ui).hover;
+            krub_icons::qat::one_button(ui, enabled, hover, |ui| (qat_button(ui, app, icon, &tip, id, enabled), undo_list_button(ui, app, enabled)))
+        } else {
+            qat_button(ui, app, icon, &tip, id, enabled)
+        };
         if app.ui.keytips == crate::keytips::Phase::Tabs && ui.is_rect_visible(resp.rect) {
             let label = crate::keytips::qat_label(index, ids.len());
             if label.starts_with(&app.ui.keytip_prefix) {
@@ -58,16 +69,13 @@ fn quick_access(ui: &mut Ui, app: &mut WordApp) {
             }
         }
         crate::widgets::command_menu(&resp, app, id);
-        if id == "edit.undo" {
-            undo_list_button(ui, app, enabled);
-        }
     }
     let t = Tokens::of(ui);
     let resp = krub_icons::qat::customize_button(ui, qat_menu_button_id(), t.icon, t.hover);
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, tl!("Customize Quick Access Toolbar")));
     let resp = resp.on_hover_text(tl!("Customize Quick Access Toolbar"));
     egui::Popup::menu(&resp).show(|ui| {
-        ui.set_min_width(220.0);
+        ui.set_width(220.0);
         qat_menu(ui, app);
     });
 }
@@ -97,11 +105,12 @@ pub(crate) fn undo_list_footer(n: usize) -> String {
 }
 
 /// The small arrow beside Undo: opens the list of steps to undo several at once.
-fn undo_list_button(ui: &mut Ui, app: &mut WordApp, enabled: bool) {
+fn undo_list_button(ui: &mut Ui, app: &mut WordApp, enabled: bool) -> egui::Response {
     let t = Tokens::of(ui);
     let resp = krub_icons::qat::history_arrow(ui, undo_list_button_id(), enabled, t.icon, t.text_disabled, t.hover);
     let resp = resp.on_hover_text(tl!("Undo History"));
     egui::Popup::menu(&resp).show(|ui| undo_list(ui, app));
+    resp
 }
 
 /// The Undo list (#701): recent steps, newest first. Hovering a row highlights it and every newer
@@ -159,7 +168,16 @@ pub(crate) fn qat_menu(ui: &mut Ui, app: &mut WordApp) {
         let on = app.session.ribbon.qat().contains(&id);
         let mark = egui::RichText::new("✓");
         let mark = if on { mark } else { mark.color(egui::Color32::TRANSPARENT) };
-        if ui.add(egui::Button::new((mark, label)).selected(on)).clicked() {
+        // Each command with its toolbar icon (RIBBON.2, owner 2026-12-06).
+        let atom = ui.id().with(("qat menu icon", id));
+        let result = egui::Button::new((mark, egui::Atom::custom(atom, vec2(20.0, 18.0)), label.as_str())).selected(on).atom_ui(ui);
+        if let Some(rect) = result.rect(atom) {
+            let t = Tokens::of(ui);
+            icons::paint(ui.painter(), rect.shrink(1.0), crate::widgets::command_icon(id), t.icon, t.accent);
+        }
+        let resp = result.response;
+        resp.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Button, true, on, &label));
+        if resp.clicked() {
             let key = if on { "qatRemove" } else { "qatAdd" };
             let _ = app.run("tools.customizeRibbon", json!({ key: id }));
         }
@@ -263,11 +281,13 @@ fn file_place_icon(app: &WordApp) -> Option<&'static str> {
 /// Google Drive document with the cloud in front). A click opens its card: the whole name, the
 /// state, where it is kept and Rename (owner, 2026-11-18).
 pub(crate) fn file_pill(app: &mut WordApp, ui: &mut Ui, area: Rect) {
-    let t = Tokens::get(ui.ctx()).band();
+    let tok = Tokens::of(ui);
+    let (accent, text) =
+        if crate::theme::is_on_band(ui) { (tok.accent, tok.text) } else { (if tok.dark { tok.band().accent } else { tok.border_strong }, tok.text) };
     let name = if app.has_document() { app.title_stem() } else { "KhianKrub".to_string() };
-    let cloud = |p: &egui::Painter, r: Rect| icons::paint(p, r, "cloud", t.text, t.accent);
+    let cloud = |p: &egui::Painter, r: Rect| icons::paint(p, r, "cloud", text, accent);
     let marker: Option<krub_icons::chrome::Marker> = if app.drive_file_name().is_some() { Some(&cloud) } else { None };
-    let Some(resp) = krub_icons::chrome::file_pill(ui, area, &name, t.accent, t.text, marker) else { return };
+    let Some(resp) = krub_icons::chrome::file_pill(ui, area, &name, accent, text, marker) else { return };
     let state = file_state(app);
     // Named as the old title was: "Report (draft) — Saved on this device", "Report — Saved".
     let draft = app.services.browser_recovery.as_ref().and_then(|r| (r.open_draft)()).is_some();
@@ -335,11 +355,10 @@ pub(crate) fn bar_right(app: &mut WordApp, ui: &mut Ui) -> f32 {
         // Accent colours (owner, 2026-11-25: style A), as the same icons elsewhere.
         krub_icons::tabler_colour::with_colour(&ui.ctx().clone(), true, || user_menu(ui, app));
     });
-    // UI experiment: the right panel's button, left of the user icon.
+    // UI experiment: the button for the panel on the right, left of the user icon.
     ui.add_space(4.0);
     if crate::panes::panel_toggle(ui, app, true) {
-        let ctx = ui.ctx().clone();
-        crate::panes::set_right_collapsed(&ctx, !crate::panes::right_collapsed(&ctx));
+        crate::panes::toggle_side(app, &ui.ctx().clone(), true);
     }
     ui.min_rect().min.x
 }
@@ -423,7 +442,7 @@ pub fn title_bar(app: &mut WordApp, ui: &mut Ui) {
             left,
             right: 10,
             top: krub_icons::chrome::ONE_BAR_GAP as i8,
-            bottom: 0,
+            bottom: krub_icons::chrome::ONE_BAR_FOOT as i8,
         }))
         .show(ui, |ui| {
             crate::theme::band_ui(ui);
@@ -539,6 +558,11 @@ fn status_bar_body(app: &mut WordApp, ui: &mut Ui) {
                 if app.session.doc.settings.track_changes {
                     st(ui, tl!("Track Changes: On"));
                 }
+                // Type Thai Digits is a mode that outlives the document: say when it's on, and a
+                // click turns it off.
+                if app.session.prefs.autocorrect.thai_digits && st(ui, tl!("Thai Digits: On")).on_hover_text(tl!("Click to type 0–9 again")).clicked() {
+                    let _ = app.run("format.typeThaiDigits", json!({"value": false}));
+                }
                 // Fonts the document uses that aren't installed: they're drawn in other fonts, so
                 // the text can wrap and paginate unlike where the document was made (#4770).
                 let missing = app.cached_missing_fonts(&l).0;
@@ -585,7 +609,10 @@ fn status_bar_body(app: &mut WordApp, ui: &mut Ui) {
                 if app.session.prefs.overtype && st(ui, tl!("Overtype")).on_hover_text(tl!("Click to switch back to inserting")).clicked() {
                     let _ = app.run("text.overtype", json!({"value": false}));
                 }
-                if let Some(recovery) = &app.services.browser_recovery {
+                // A fresh status message (Replace All's, REPLEX.1) takes the draft-saving label's
+                // place for its few seconds, so a narrow window still shows it.
+                let message_now = app.status_msg.as_ref().is_some_and(|(_, at)| crate::now_ms() - at < 6000.0);
+                if let Some(recovery) = app.services.browser_recovery.as_ref().filter(|_| !message_now) {
                     let text = crate::i18n::t((recovery.status)());
                     let button = egui::Button::new(text).frame(false).truncate();
                     let width = (ui.available_width() - 380.0).clamp(72.0, 200.0);
@@ -598,8 +625,25 @@ fn status_bar_body(app: &mut WordApp, ui: &mut Ui) {
                 {
                     let font = TypeRung::Caption.regular();
                     let track = TypeRung::Caption.tracking();
-                    paint_text(ui.painter(), pos2(ui.cursor().min.x, ui.cursor().min.y), Align2::LEFT_TOP, msg, &font, track, t.accent_text);
-                    ui.allocate_space(vec2(text_width(ui.painter(), msg, &font, track, t.accent_text) + 1.0, TypeRung::Caption.line_height()));
+                    // Leave the zoom, view and Focus controls on the right their room: a long
+                    // message (Replace All's, REPLEX.1) is cut short with … instead of being drawn
+                    // over them, and shows whole on hover.
+                    let room = ui.available_width() - STATUS_RIGHT_CONTROLS;
+                    let fits = |s: &str| text_width(ui.painter(), s, &font, track, t.accent_text) <= room;
+                    let shown = if fits(msg) {
+                        Some(msg.clone())
+                    } else {
+                        let chars: Vec<char> = msg.chars().collect();
+                        (1..chars.len()).rev().map(|n| format!("{}…", chars[..n].iter().collect::<String>().trim_end())).find(|s| fits(s))
+                    };
+                    if let Some(shown) = shown {
+                        paint_text(ui.painter(), pos2(ui.cursor().min.x, ui.cursor().min.y), Align2::LEFT_TOP, &shown, &font, track, t.accent_text);
+                        let w = text_width(ui.painter(), &shown, &font, track, t.accent_text) + 1.0;
+                        let resp = ui.allocate_response(vec2(w, TypeRung::Caption.line_height()), Sense::hover());
+                        if shown != *msg {
+                            resp.on_hover_text(msg.as_str());
+                        }
+                    }
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.spacing_mut().item_spacing = vec2(4.0, 0.0);

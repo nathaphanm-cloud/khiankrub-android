@@ -131,6 +131,7 @@ pub fn write(doc: &Document) -> Result<Vec<u8>, DocxError> {
 }
 
 pub use font_embed::EmbedFont;
+pub use watermark::OFFICIAL_MARK_ID;
 
 /// Write a package of the given flavour (`.docx`, `.docm`, `.dotx`, `.dotm`). The font table
 /// the file came with, and the fonts it embeds, are written back as they were.
@@ -174,7 +175,8 @@ fn write_parts_with(doc: &Document, flavor: Flavor, fonts: Option<&[EmbedFont]>)
         // Fresh drawing ids start past the shapes' own (connectors refer to those).
         docpr: doc.next_shape_id().saturating_sub(1),
         shape_ids: std::collections::HashSet::new(),
-        z: 251_658_240,
+        // Objects without a stacking number go over every numbered one, in document order.
+        z: doc.max_float_z().max(251_658_240),
         footnotes: Vec::new(),
         endnotes: Vec::new(),
         hf: Vec::new(),
@@ -266,9 +268,25 @@ fn write_parts_with(doc: &Document, flavor: Flavor, fonts: Option<&[EmbedFont]>)
         let blocks: Blocks = doc.parts.get(&id).map(|p| p.blocks.clone()).unwrap_or_default();
         // The watermark goes in every header, at the start of its first paragraph.
         wr.pending_watermark = match &doc.settings.watermark {
-            Some(wm) if !footer => watermark::run(wm, done, &doc.last_section),
+            Some(wm) if !footer => match &wm.picture {
+                // A picture watermark: the picture's file, related from this header.
+                Some(pic) => match wr.media_files.get(&pic.media).filter(|_| doc.media.contains_key(&pic.media)) {
+                    Some(file) => {
+                        let rid = prels.add(rt::IMAGE, &format!("media/{file}"), false);
+                        wr.used_media.insert(pic.media.clone());
+                        watermark::picture_run(pic, &rid, done, &doc.last_section)
+                    }
+                    None => None,
+                },
+                None => watermark::run(wm, done, &doc.last_section),
+            },
             _ => None,
         };
+        // The secrecy and urgency stamps ride along in every header, after the watermark.
+        if !footer && let Some(m) = doc.settings.official_marks.as_ref().filter(|m| !m.is_empty()) {
+            let runs = watermark::official_runs(m, done, &doc.last_section);
+            wr.pending_watermark = Some(wr.pending_watermark.take().unwrap_or_default() + &runs);
+        }
         wr.blocks(&mut w, &blocks, &mut prels, false, 0);
         // Always taken: the story ends with a top-level paragraph.
         wr.pending_watermark = None;
@@ -405,7 +423,8 @@ fn write_parts_with(doc: &Document, flavor: Flavor, fonts: Option<&[EmbedFont]>)
     }
 
     rels.add(rt::STYLES, "styles.xml", false);
-    push_part(&mut entries, &mut overrides, "word/styles.xml", styles_xml(doc), &format!("{CT_WML}styles+xml"), PartRels::default());
+    let thai = has_thai(&body) || entries.iter().any(|(_, b)| has_thai(b));
+    push_part(&mut entries, &mut overrides, "word/styles.xml", styles_xml(doc, thai), &format!("{CT_WML}styles+xml"), PartRels::default());
     if !doc.numbering.nums.is_empty() || !doc.numbering.abstracts.is_empty() {
         rels.add(rt::NUMBERING, "numbering.xml", false);
         push_part(&mut entries, &mut overrides, "word/numbering.xml", numbering_xml(doc), &format!("{CT_WML}numbering+xml"), PartRels::default());
@@ -743,6 +762,16 @@ fn file_style_name(name: &str) -> String {
     name.to_string()
 }
 
+/// The complex-script language written in `w:docDefaults` for a document with Thai text and
+/// no complex-script language of its own.
+const THAI_LANG_BIDI: &str = "th-TH";
+
+/// Does this UTF-8 part hold a character of the Thai block (U+0E00..=U+0E7F, encoded
+/// `E0 B8 xx` or `E0 B9 xx`)?
+fn has_thai(bytes: &[u8]) -> bool {
+    bytes.windows(2).any(|p| matches!(p, [0xE0, 0xB8 | 0xB9]))
+}
+
 /// Does `name` identify a Thai font family (used to decide Thai OOXML language/theme defaults)?
 pub(crate) fn is_thai_font_name(name: &str) -> bool {
     let f = name.trim().to_ascii_lowercase();
@@ -758,14 +787,14 @@ pub(crate) fn is_thai_font_name(name: &str) -> bool {
 pub(crate) fn is_rtl_script_char(c: char) -> bool {
     matches!(
         c,
-        '\u{0590}'..='\u{05FF}' // Hebrew
-            | '\u{0600}'..='\u{06FF}' // Arabic
-            | '\u{0700}'..='\u{074F}' // Syriac
-            | '\u{0750}'..='\u{077F}' // Arabic Supplement
-            | '\u{0780}'..='\u{07BF}' // Thaana
-            | '\u{08A0}'..='\u{08FF}' // Arabic Extended-A
-            | '\u{FB1D}'..='\u{FDFF}' // Presentation Forms
-            | '\u{FE70}'..='\u{FEFF}' // Arabic Presentation Forms-B
+        '\u{0590}'..='\u{05FF}'
+            | '\u{0600}'..='\u{06FF}'
+            | '\u{0700}'..='\u{074F}'
+            | '\u{0750}'..='\u{077F}'
+            | '\u{0780}'..='\u{07BF}'
+            | '\u{08A0}'..='\u{08FF}'
+            | '\u{FB1D}'..='\u{FDFF}'
+            | '\u{FE70}'..='\u{FEFF}'
     )
 }
 
@@ -803,9 +832,6 @@ pub(crate) fn doc_uses_rtl_script(doc: &Document) -> bool {
         || doc.parts.values().any(|p| blocks_match_char(&p.blocks, is_rtl_script_char, 0))
 }
 
-/// Does `doc` contain Thai text or Thai default/theme fonts? Used to ensure saved `.docx` files
-/// carry proper Thai complex-script metadata (`w:lang/@w:bidi="th-TH"` and `w:themeFontLang`) so
-/// Microsoft Word activates Thai dictionary word-breaking and proofing cleanly.
 pub(crate) fn doc_uses_thai(doc: &Document) -> bool {
     if doc.styles.default_chr.lang_bidi.as_deref().is_some_and(|l| l.to_ascii_lowercase().starts_with("th"))
         || doc.styles.default_chr.font.as_deref().is_some_and(is_thai_font_name)
@@ -821,9 +847,9 @@ pub(crate) fn doc_uses_thai(doc: &Document) -> bool {
     doc.parts.values().any(|p| blocks_match_char(&p.blocks, is_thai_char, 0))
 }
 
-fn styles_xml(doc: &Document) -> Vec<u8> {
+fn styles_xml(doc: &Document, thai: bool) -> Vec<u8> {
     let s = &doc.styles;
-    let thai_doc = doc_uses_thai(doc);
+    let thai_doc = thai || doc_uses_thai(doc);
     let thai_without_rtl = thai_doc && !doc_uses_rtl_script(doc);
     let mut w = W::new();
     let ns = xml::body_ns();
@@ -839,9 +865,7 @@ fn styles_xml(doc: &Document) -> Vec<u8> {
         chr.size = Some(wordcraft_doc::props::DEFAULT_FONT_SIZE);
     }
     if thai_doc && (chr.lang_bidi.is_none() || (thai_without_rtl && chr.lang_bidi.as_deref().is_some_and(|l| l.eq_ignore_ascii_case("ar-SA")))) {
-        // Ensure Word activates Thai complex-script proofing & dictionary line-breaking,
-        // including when healing files exported by Google Docs (`<w:lang w:val="en"/>`).
-        chr.lang_bidi = Some("th-TH".into());
+        chr.lang_bidi = Some(THAI_LANG_BIDI.into());
         if matches!(chr.lang.as_deref(), None | Some("en") | Some("th") | Some("th-TH")) {
             chr.lang = Some("en-US".into());
         }
@@ -928,8 +952,6 @@ fn style_xml(w: &mut W, st: &Style, flagged: &[StyleKind], sync_thai_cs: bool) {
     if props::has_rpr(&st.chr) && st.kind != StyleKind::Numbering {
         let mut st_chr = st.chr.clone();
         if sync_thai_cs && st_chr.cs != Some(true) {
-            // In Thai documents where Thai runs carry `<w:cs/>` for MS Word proofing, styles that
-            // declare `<w:b/>`/`<w:i/>` without `<w:bCs/>`/`<w:iCs/>` would otherwise draw plain.
             if st_chr.bold.is_some() && st_chr.bold_cs.is_none() {
                 st_chr.bold_cs = st_chr.bold;
             }

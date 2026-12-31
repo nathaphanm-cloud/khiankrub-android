@@ -47,6 +47,8 @@ object DocumentStorage {
     private const val RECOVERY_NAME_KEY = "recovery_name"
     private const val KEY_SHOW_RULER = "view_show_ruler"
     private const val KEY_RULER_USE_CM = "view_ruler_use_cm"
+    private const val KEY_THAI_DIGITS_TYPING = "pref_thai_digits_typing"
+    private const val KEY_STAMP_UNIT_NAME = "pref_stamp_unit_name"
 
     fun getShowRuler(context: Context): Boolean =
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean(KEY_SHOW_RULER, false)
@@ -60,6 +62,20 @@ object DocumentStorage {
 
     fun setRulerUseCm(context: Context, useCm: Boolean) {
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean(KEY_RULER_USE_CM, useCm).apply()
+    }
+
+    fun getThaiDigitsTyping(context: Context): Boolean =
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean(KEY_THAI_DIGITS_TYPING, false)
+
+    fun setThaiDigitsTyping(context: Context, enabled: Boolean) {
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean(KEY_THAI_DIGITS_TYPING, enabled).apply()
+    }
+
+    fun getStampUnitName(context: Context): String =
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(KEY_STAMP_UNIT_NAME, "") ?: ""
+
+    fun setStampUnitName(context: Context, unit: String) {
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString(KEY_STAMP_UNIT_NAME, unit.trim()).apply()
     }
 
     fun resolveDisplayName(context: Context, uri: Uri): String {
@@ -518,6 +534,24 @@ object DocumentStorage {
 
     fun clearRecents(context: Context) {
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().remove(KEY_RECENTS).apply()
+    }
+
+    fun removeRecent(context: Context, uriString: String) {
+        val remaining = getRecents(context).filterNot { it.uriString == uriString }
+        val arr = JSONArray()
+        for (item in remaining) {
+            arr.put(
+                JSONObject().apply {
+                    put("uri", item.uriString)
+                    put("name", item.displayName)
+                    put("ts", item.openedAtMillis)
+                }
+            )
+        }
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .edit()
+            .putString(KEY_RECENTS, arr.toString())
+            .apply()
     }
 
     suspend fun saveRecoveryDraft(context: Context, name: String, docxBytes: ByteArray) = withContext(Dispatchers.IO) {

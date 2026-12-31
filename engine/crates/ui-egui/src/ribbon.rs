@@ -150,9 +150,48 @@ pub fn fit_tabs(tabs: &[(f32, bool)], avail: f32, more: f32) -> Vec<bool> {
 
 const TAB_NUMBER_SPACE: f32 = 21.0;
 
+/// Height of a tab's pill on the strip (RIBBON.2).
+const TAB_PILL_H: f32 = krub_icons::chrome::TAB_PILL_H;
+
 /// Whether the caret is inside a table (so the contextual tabs and their badges are shown).
 pub fn in_table_public(app: &WordApp) -> bool {
     app.session.sel.focus.path.cell().is_some()
+}
+
+/// The room above and below the ribbon's line of buttons.
+fn body_pads(app: &WordApp) -> (f32, f32) {
+    use krub_icons::chrome::{CAPSULE_LINE_PAD, CAPSULE_LINE_PAD_BELOW};
+    if app.ui.ribbon_style.has_bubbles() { (CAPSULE_LINE_PAD, CAPSULE_LINE_PAD_BELOW) } else { (5.0, 5.0) }
+}
+
+/// Height of the icon row under the tab strip.
+pub fn body_height(app: &WordApp) -> f32 {
+    if app.ui.ribbon_style.has_bubbles() { krub_icons::chrome::CAPSULE_RIBBON_H } else { crate::widgets::line_button().0 + 10.0 }
+}
+
+/// Height of the floating Liquid Glass ribbon overlay above the document canvas.
+pub fn overlay_height(app: &WordApp) -> f32 {
+    if !app.has_document() || app.session.view.focus_mode || app.session.view.read_mode {
+        return 0.0;
+    }
+    let body = if app.ui.ribbon_collapsed { 0.0 } else { body_height(app) };
+    if app.ui.ribbon_style.full_glass() { krub_icons::chrome::ONE_BAR_H + body } else { body }
+}
+
+/// How far the ribbon overlay reaches over the canvas: nothing while a message bar holds the canvas
+/// below the ribbon.
+pub fn canvas_overlay_height(app: &WordApp) -> f32 {
+    if app.canvas.below_message_bar { 0.0 } else { overlay_height(app) }
+}
+
+/// Extra top scroll inset inside `canvas::geometry` so Page 1 starts neatly below the floating
+/// Liquid Glass ribbon at scroll = 0 while scrolling pages smoothly underneath it.
+pub fn canvas_top_inset(app: &WordApp) -> f32 {
+    let show_h = app.session.view.ruler
+        && app.session.view.ruler_horizontal
+        && app.session.view.mode == wordcraft_layout::ViewMode::Print
+        && !app.session.view.read_mode;
+    if show_h { 0.0 } else { canvas_overlay_height(app) }
 }
 
 /// The tab strip (the one bar) and the ribbon under it.
@@ -161,13 +200,8 @@ pub fn show(app: &mut WordApp, ui: &mut Ui) {
     show_body(app, ui);
 }
 
-/// The one bar: the title bar and the tab strip in one row, across the whole window.
-pub fn show_tabs(app: &mut WordApp, ui: &mut Ui) {
-    let t = Tokens::get(ui.ctx());
-    if app.session.view.read_mode {
-        reading_toolbar(app, ui, t);
-        return;
-    }
+/// Prepare the ordered tab list and resolve the active tab for this frame.
+fn prepare_tabs(app: &mut WordApp) -> Vec<(String, bool)> {
     // Editing an equation brings up the Equation tab; leaving it goes back.
     if app.session.math.is_some() {
         if app.equation_prev_tab.is_none() {
@@ -218,238 +252,257 @@ pub fn show_tabs(app: &mut WordApp, ui: &mut Ui) {
             app.ui.tab = next.to_string();
         }
     }
+    tabs
+}
+
+/// The one bar: the title bar and the tab strip in one row, across the whole window.
+pub fn show_tabs(app: &mut WordApp, ui: &mut Ui) {
+    let t = Tokens::get(ui.ctx());
+    if app.session.view.read_mode {
+        reading_toolbar(app, ui, t);
+        return;
+    }
+    let tabs = prepare_tabs(app);
     // The one bar (owner, 2026-11-18): the title bar and the tab strip in one row, a little room
     // above the tabs; on macOS the tabs start after the traffic lights.
     let mac = app.integrated_titlebar;
     let left = if mac { app.mac_titlebar.content_left as i8 } else { 8 };
+    let glass_top = app.ui.ribbon_style.full_glass();
+    let fill = if glass_top { t.ribbon } else { t.tab_strip };
     egui::Panel::top("tabs")
         .exact_size(krub_icons::chrome::ONE_BAR_H)
-        // No line under the strip: the active tab runs on into the ribbon.
         .show_separator_line(false)
-        .frame(egui::Frame::NONE.fill(t.tab_strip).inner_margin(egui::Margin {
+        .frame(egui::Frame::NONE.fill(fill).inner_margin(egui::Margin {
             left,
             right: 10,
             top: krub_icons::chrome::ONE_BAR_GAP as i8,
-            bottom: 0,
+            bottom: krub_icons::chrome::ONE_BAR_FOOT as i8,
         }))
-        .show(ui, |ui| {
-            // The navy band: white tab names; the active tab is a white tab joined to the ribbon
-            // below it, its name in navy.
-            crate::theme::band_ui(ui);
-            let band = t.band();
-            let (_, motif) = crate::theme::band(ui.ctx());
-            let strip = ui.clip_rect();
-            crate::band_motifs::set_band_rect(ui.ctx(), strip);
-            crate::band_motifs::paint(ui.painter(), strip, motif, t.dark);
-            crate::chrome::window_drag(ui, strip);
-            let row = ui.max_rect();
-            ui.horizontal_centered(|ui| {
-                ui.spacing_mut().item_spacing = vec2(2.0, 0.0);
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    // The user icon (its menu has Search, Comments and the editing mode) and the
-                    // Quick Access Toolbar, drawn first so the tabs get only the room left of them
-                    // (#897); the file pill sits between the last tab and them.
-                    let right = crate::chrome::bar_right(app, ui);
-                    ui.add_space(8.0);
-                    ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                        // The tabs that don't fit go into a » menu at the end of the strip. File, the
-                        // active tab and the contextual tabs (appended last) stay on the strip (#897).
-                        // UI experiment: the left panel's button opens the bar.
-                        if crate::panes::panel_toggle(ui, app, false) {
-                            app.session.view.nav_pane = !app.session.view.nav_pane;
-                        }
-                        ui.add_space(4.0);
-                        let labels: Vec<&str> = tabs.iter().map(|(tab, custom)| if *custom { tab.as_str() } else { tl!(tab) }).collect();
-                        let gap = ui.spacing().item_spacing.x;
-                        let show_numbers = app.ui.show_ribbon_tab_numbers;
-                        let widths: Vec<(f32, bool)> = tabs
-                            .iter()
-                            .zip(&labels)
-                            .map(|((tab, custom), shown)| {
-                                let font = if *tab == app.ui.tab { semibold(12.5) } else { medium(12.5) };
-                                let label_width = ui.ctx().fonts_mut(|f| f.layout_no_wrap(shown.to_string(), font, t.text).size().x);
-                                let number_width = if show_numbers && tab != "File" { TAB_NUMBER_SPACE } else { 0.0 };
-                                let contextual = !custom && wordcraft_engine::ribbon::CONTEXTUAL_TABS.contains(&tab.as_str());
-                                (label_width + 18.0 + number_width + gap, tab == "File" || *tab == app.ui.tab || contextual)
-                            })
-                            .collect();
-                        // Save, Undo and Redo follow File (owner, 2026-11-18); the file pill keeps at
-                        // least its narrowest width after the tabs.
-                        let qat_w = crate::chrome::quick_access_width(app) + 8.0;
-                        let pill_room = krub_icons::chrome::PILL_MIN_W + 2.0 * krub_icons::chrome::PILL_MARGIN;
-                        let available = (ui.available_width() - pill_room - qat_w).max(0.0);
-                        let mut fits = fit_tabs(&widths, available, MORE_TABS_W + gap);
-                        let occupied = |fits: &[bool]| {
-                            let visible: f32 = widths.iter().zip(fits).filter(|(_, fit)| **fit).map(|((w, _), _)| w).sum();
-                            visible + if fits.contains(&false) { MORE_TABS_W + gap } else { 0.0 }
-                        };
-                        if occupied(&fits) > available {
-                            // At narrow widths keep File and the selected tab. Contextual tabs can
-                            // still be reached through the overflow menu.
-                            let essential: Vec<_> =
-                                widths.iter().zip(&tabs).map(|((w, _), (tab, _))| (*w, tab == "File" || *tab == app.ui.tab)).collect();
-                            fits = fit_tabs(&essential, available, MORE_TABS_W + gap);
-                        }
-                        let file_width = widths.first().map_or(0.0, |(width, _)| *width);
-                        let tab_width = (occupied(&fits) - file_width).max(0.0);
-                        let first_tab_x = ui.cursor().min.x + file_width + qat_w;
-                        // UI experiment: centred on the document column between the side panels.
-                        let (left_w, right_w) = crate::panes::panel_widths(app, ui.ctx());
-                        let doc_centre = strip.min.x + (left_w + strip.width() - right_w) / 2.0;
-                        let desired_start = doc_centre - tab_width / 2.0;
-                        // Centred, KrubOffice's signature (kept on the owner's second look); off
-                        // (File › Options › General) the tabs start right after the toolbar.
-                        let offset = if app.ui.ribbon_tabs_centered {
-                            (desired_start - first_tab_x).clamp(0.0, (available - file_width - tab_width).max(0.0))
-                        } else {
-                            0.0
-                        };
-
-                        app.keytip_tabs = tabs.iter().map(|(tab, _)| tab.clone()).collect();
-                        for (index, ((((tab, custom), shown), (width, _)), fits)) in tabs.iter().zip(&labels).zip(&widths).zip(&fits).enumerate() {
-                            if !fits {
-                                continue;
-                            }
-                            let (tab, shown) = (tab.as_str(), *shown);
-                            let contextual = !custom && wordcraft_engine::ribbon::CONTEXTUAL_TABS.contains(&tab);
-                            let (r, resp) = ui.allocate_exact_size(vec2(width - gap, 30.0), Sense::click());
-                            if app.ui.keytips == crate::keytips::Phase::Tabs {
-                                crate::keytips::record_tab(r, tab, index, show_numbers, &app.ui.keytip_prefix, &mut app.keytip_rects);
-                            }
-                            let active = app.ui.tab == tab && !app.ui.backstage;
-                            resp.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, true, active, shown));
-                            if active {
-                                // A tab of the ribbon's colour, from just below the strip's top
-                                // down into the ribbon, so the two read as one.
-                                let tab_r = Rect::from_min_max(pos2(r.min.x, r.min.y + 3.0), pos2(r.max.x, r.max.y + 1.0));
-                                // Rounded top corners, and bottom corners that curve out into the
-                                // ribbon with the same radius: a ribbon-coloured square beside each,
-                                // with a band-coloured circle cut out of its upper outer corner.
-                                const R: f32 = 8.0;
-                                ui.painter().rect_filled(tab_r, egui::CornerRadius { nw: R as u8, ne: R as u8, sw: 0, se: 0 }, t.ribbon);
-                                // The strip is cut off where the ribbon starts: curve up from there,
-                                // or the ribbon hides the curve's lower part and it looks tighter.
-                                let bottom = tab_r.max.y.min(ui.clip_rect().max.y);
-                                // Each is a fan of triangles from the tab's foot to the quarter
-                                // circle, so the band (and its motif) shows above the curve.
-                                for (x, outer) in [(tab_r.min.x, tab_r.min.x - R), (tab_r.max.x, tab_r.max.x + R)] {
-                                    let centre = pos2(outer, bottom - R);
-                                    let mut mesh = egui::epaint::Mesh::default();
-                                    mesh.colored_vertex(pos2(x, bottom), t.ribbon);
-                                    const STEPS: u32 = 8;
-                                    for i in 0..=STEPS {
-                                        let a = std::f32::consts::FRAC_PI_2 * i as f32 / STEPS as f32;
-                                        // From straight below the centre round to level with it, on the tab's side.
-                                        let p = centre + vec2((x - outer).signum() * R * a.sin(), R * a.cos());
-                                        mesh.colored_vertex(p, t.ribbon);
-                                        if i > 0 {
-                                            mesh.add_triangle(0, i, i + 1);
-                                        }
-                                    }
-                                    ui.painter().add(mesh);
-                                }
-                            } else if resp.hovered() {
-                                ui.painter().rect_filled(r.shrink2(vec2(0.0, 4.0)), 4.0, band.hover);
-                            }
-                            // The active tab's name in the app's navy (light blue in the dark theme); the
-                            // others white; contextual tabs (Table Design…) in the icon's gold.
-                            let color = if active {
-                                if t.dark { t.accent_text } else { t.band_ink }
-                            } else if contextual {
-                                band.accent_text
-                            } else {
-                                band.text
-                            };
-                            let mut label_center = r.center();
-                            if show_numbers && index > 0 {
-                                let badge = pos2(r.left() + 17.0, r.center().y);
-                                // Gold while choosing a tab: its number is the key (owner, 2026-11-19).
-                                let lit = app.ui.keytips == crate::keytips::Phase::Tabs && app.ui.keytip_prefix.is_empty();
-                                ui.painter().circle_filled(badge, 8.0, if lit { band.accent } else { egui::Color32::WHITE });
-                                if active {
-                                    ui.painter().circle_stroke(badge, 8.0, Stroke::new(0.75, t.border_strong));
-                                }
-                                ui.painter().text(badge, Align2::CENTER_CENTER, index.to_string(), semibold(9.0), t.band_ink);
-                                label_center.x += TAB_NUMBER_SPACE / 2.0;
-                            }
-                            ui.painter().text(label_center, Align2::CENTER_CENTER, shown, if active { semibold(12.5) } else { medium(12.5) }, color);
-                            if resp.clicked() {
-                                let _ = app.run("ui.tab", json!({"tab": tab}));
-                            }
-                            if resp.double_clicked() && tab != "File" {
-                                let _ = app.run("ui.collapseRibbon", json!({}));
-                            }
-                            resp.context_menu(|ui| crate::widgets::customize_menu_items(ui, app));
-                            if index == 0 {
-                                ui.add_space(4.0);
-                                crate::chrome::bar_quick_access(app, ui);
-                                ui.add_space(4.0 + offset);
-                            }
-                        }
-                        let left_out: Vec<(&str, &str)> = tabs
-                            .iter()
-                            .zip(&labels)
-                            .zip(&fits)
-                            .filter(|(_, fits)| !**fits)
-                            .map(|(((tab, _), shown), _)| (tab.as_str(), *shown))
-                            .collect();
-                        if !left_out.is_empty() {
-                            let (r, resp) = ui.allocate_exact_size(vec2(MORE_TABS_W, 30.0), Sense::click());
-                            if resp.hovered() {
-                                ui.painter().rect_filled(r.shrink2(vec2(0.0, 4.0)), 4.0, t.hover);
-                            }
-                            ui.painter().text(r.center(), Align2::CENTER_CENTER, "»", medium(12.5), band.text);
-                            resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, tl!("More tabs")));
-                            egui::Popup::menu(&resp).show(|ui| {
-                                for (tab, shown) in left_out {
-                                    if ui.steady_label(false, shown).clicked() {
-                                        let _ = app.run("ui.tab", json!({"tab": tab}));
-                                        ui.close();
-                                    }
-                                }
-                            });
-                        }
-                        let tabs_end = ui.min_rect().max.x;
-                        crate::chrome::file_pill(app, ui, krub_icons::chrome::pill_area(row, tabs_end, right - 8.0));
-                    });
-                });
-            });
-        });
+        .show(ui, |ui| show_tabs_inner(app, ui, &tabs, t, glass_top));
 }
 
-/// What the one-line ribbon keeps of each tab (UI experiment, branch `ui-pages-layout`,
-/// 2026-11-23): command ids or icon names; the rest of the tab is in the line's More menu and,
-/// for settings, in the side panel. `*` keeps a tab whole (drawn small, on one line).
+/// Draw the tab strip contents inside either `Panel::top("tabs")` or the Style 2 Full Liquid Glass overlay.
+fn show_tabs_inner(app: &mut WordApp, ui: &mut Ui, tabs: &[(String, bool)], t: Tokens, glass_top: bool) {
+    let band = t.band();
+    let strip = ui.max_rect();
+    if !glass_top {
+        // The navy band: white tab names; the active tab is a pill of the ribbon's colour, its
+        // name in navy.
+        crate::theme::band_ui(ui);
+        let (_, motif) = crate::theme::band(ui.ctx());
+        crate::band_motifs::set_band_rect(ui.ctx(), strip);
+        crate::band_motifs::paint(ui.painter(), strip, motif, t.dark);
+    }
+    crate::chrome::window_drag(ui, strip);
+    let row = ui.max_rect();
+    ui.horizontal_centered(|ui| {
+        // Room between the pills (RIBBON.2).
+        ui.spacing_mut().item_spacing = vec2(4.0, 0.0);
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            // The user icon (its menu has Search, Comments and the editing mode) and the
+            // Quick Access Toolbar, drawn first so the tabs get only the room left of them
+            // (#897); the file pill sits between the last tab and them.
+            let right = crate::chrome::bar_right(app, ui);
+            ui.add_space(8.0);
+            ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                // The tabs that don't fit go into a » menu at the end of the strip. File, the
+                // active tab and the contextual tabs (appended last) stay on the strip (#897).
+                // UI experiment: the button for the panel on the left opens the bar.
+                if crate::panes::panel_toggle(ui, app, false) {
+                    crate::panes::toggle_side(app, &ui.ctx().clone(), false);
+                }
+                ui.add_space(4.0);
+                let labels: Vec<&str> = tabs.iter().map(|(tab, custom)| if *custom { tab.as_str() } else { tl!(tab) }).collect();
+                let gap = ui.spacing().item_spacing.x;
+                let show_numbers = app.ui.show_ribbon_tab_numbers;
+                let widths: Vec<(f32, bool)> = tabs
+                    .iter()
+                    .zip(&labels)
+                    .map(|((tab, custom), shown)| {
+                        let font = if *tab == app.ui.tab { semibold(13.5) } else { medium(13.5) };
+                        let label_width = ui.ctx().fonts_mut(|f| f.layout_no_wrap(shown.to_string(), font, t.text).size().x);
+                        let number_width = if show_numbers && tab != "File" { TAB_NUMBER_SPACE } else { 0.0 };
+                        let contextual = !custom && wordcraft_engine::ribbon::CONTEXTUAL_TABS.contains(&tab.as_str());
+                        (label_width + 24.0 + number_width + gap, tab == "File" || *tab == app.ui.tab || contextual)
+                    })
+                    .collect();
+                // Save, Undo and Redo follow File (owner, 2026-11-18); the file pill keeps at
+                // least its narrowest width after the tabs.
+                let qat_w = crate::chrome::quick_access_width(app) + 8.0;
+                let pill_room = krub_icons::chrome::PILL_MIN_W + 2.0 * krub_icons::chrome::PILL_MARGIN;
+                let available = (ui.available_width() - pill_room - qat_w).max(0.0);
+                let mut fits = fit_tabs(&widths, available, MORE_TABS_W + gap);
+                let occupied = |fits: &[bool]| {
+                    let visible: f32 = widths.iter().zip(fits).filter(|(_, fit)| **fit).map(|((w, _), _)| w).sum();
+                    visible + if fits.contains(&false) { MORE_TABS_W + gap } else { 0.0 }
+                };
+                if occupied(&fits) > available {
+                    // At narrow widths keep File and the selected tab. Contextual tabs can
+                    // still be reached through the overflow menu.
+                    let essential: Vec<_> = widths.iter().zip(tabs).map(|((w, _), (tab, _))| (*w, tab == "File" || *tab == app.ui.tab)).collect();
+                    fits = fit_tabs(&essential, available, MORE_TABS_W + gap);
+                }
+                let file_width = widths.first().map_or(0.0, |(width, _)| *width);
+                let tab_width = (occupied(&fits) - file_width).max(0.0);
+                let first_tab_x = ui.cursor().min.x + file_width + qat_w;
+                // UI experiment: centred on the document column between the side panels.
+                let (left_w, right_w) = crate::panes::panel_widths(app, ui.ctx());
+                let doc_centre = strip.min.x + (left_w + strip.width() - right_w) / 2.0;
+                let desired_start = doc_centre - tab_width / 2.0;
+                // Centred, KrubOffice's signature (kept on the owner's second look); off
+                // (File › Options › General) the tabs start right after the toolbar.
+                let offset = if app.ui.ribbon_tabs_centered {
+                    (desired_start - first_tab_x).clamp(0.0, (available - file_width - tab_width).max(0.0))
+                } else {
+                    0.0
+                };
+
+                app.keytip_tabs = tabs.iter().map(|(tab, _)| tab.clone()).collect();
+                for (index, ((((tab, custom), shown), (width, _)), fits)) in tabs.iter().zip(&labels).zip(&widths).zip(&fits).enumerate() {
+                    if !fits {
+                        continue;
+                    }
+                    let (tab, shown) = (tab.as_str(), *shown);
+                    let contextual = !custom && wordcraft_engine::ribbon::CONTEXTUAL_TABS.contains(&tab);
+                    let (r, resp) = ui.allocate_exact_size(vec2(width - gap, 30.0), Sense::click());
+                    if app.ui.keytips == crate::keytips::Phase::Tabs {
+                        crate::keytips::record_tab(r, tab, index, show_numbers, &app.ui.keytip_prefix, &mut app.keytip_rects);
+                    }
+                    let active = app.ui.tab == tab;
+                    // File is a menu: its button is gold while it is open.
+                    let file_open = tab == "File" && crate::file_menu::menu(app, &resp);
+                    resp.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, true, active, shown));
+                    // Each tab is its own pill (RIBBON.2, owner 2026-12-06).
+                    let pill = Rect::from_center_size(r.center(), vec2(r.width(), TAB_PILL_H));
+                    if file_open {
+                        let c = krub_icons::kit::Colors::of(ui);
+                        ui.painter().rect(pill, TAB_PILL_H / 2.0, c.gold, Stroke::new(1.0, c.gold_border), egui::StrokeKind::Inside);
+                    } else if active {
+                        let active_fill =
+                            if glass_top { if t.dark { egui::Color32::from_rgb(0x3B, 0x82, 0xF6) } else { t.tab_strip } } else { t.ribbon };
+                        ui.painter().rect_filled(pill, TAB_PILL_H / 2.0, active_fill);
+                    } else if resp.hovered() {
+                        let hover_fill = if glass_top {
+                            if t.dark {
+                                egui::Color32::from_rgba_unmultiplied(255, 255, 255, 22)
+                            } else {
+                                egui::Color32::from_rgba_unmultiplied(15, 23, 42, 16)
+                            }
+                        } else {
+                            band.hover
+                        };
+                        ui.painter().rect_filled(pill, TAB_PILL_H / 2.0, hover_fill);
+                    }
+                    let color = if file_open {
+                        krub_icons::kit::Colors::of(ui).text
+                    } else if active {
+                        if glass_top {
+                            egui::Color32::WHITE
+                        } else if t.dark {
+                            t.accent_text
+                        } else {
+                            t.band_ink
+                        }
+                    } else if contextual {
+                        if glass_top { t.accent_text } else { band.accent_text }
+                    } else if glass_top {
+                        t.text
+                    } else {
+                        band.text
+                    };
+                    let mut label_center = r.center();
+                    if show_numbers && index > 0 {
+                        let badge = pos2(r.left() + 16.0, r.center().y);
+                        // Gold while choosing a tab: its number is the key (owner, 2026-11-19).
+                        let lit = app.ui.keytips == crate::keytips::Phase::Tabs && app.ui.keytip_prefix.is_empty();
+                        ui.painter().circle_filled(badge, 8.0, if lit { band.accent } else { egui::Color32::WHITE });
+                        if active || glass_top {
+                            ui.painter().circle_stroke(badge, 8.0, Stroke::new(0.75, t.border_strong));
+                        }
+                        ui.painter().text(badge, Align2::CENTER_CENTER, index.to_string(), semibold(9.0), t.band_ink);
+                        label_center.x += TAB_NUMBER_SPACE / 2.0;
+                    }
+                    ui.painter().text(label_center, Align2::CENTER_CENTER, shown, if active { semibold(13.5) } else { medium(13.5) }, color);
+                    if resp.clicked() && tab != "File" {
+                        let _ = app.run("ui.tab", json!({"tab": tab}));
+                    }
+                    if resp.double_clicked() && tab != "File" {
+                        let _ = app.run("ui.collapseRibbon", json!({}));
+                    }
+                    resp.context_menu(|ui| crate::widgets::customize_menu_items(ui, app));
+                    if index == 0 {
+                        ui.add_space(4.0);
+                        crate::chrome::bar_quick_access(app, ui);
+                        ui.add_space(4.0 + offset);
+                    }
+                }
+                let left_out: Vec<(&str, &str)> =
+                    tabs.iter().zip(&labels).zip(&fits).filter(|(_, fits)| !**fits).map(|(((tab, _), shown), _)| (tab.as_str(), *shown)).collect();
+                if !left_out.is_empty() {
+                    let (r, resp) = ui.allocate_exact_size(vec2(MORE_TABS_W, 30.0), Sense::click());
+                    if resp.hovered() {
+                        ui.painter().rect_filled(r.shrink2(vec2(0.0, 4.0)), 4.0, t.hover);
+                    }
+                    ui.painter().text(r.center(), Align2::CENTER_CENTER, "»", medium(12.5), if glass_top { t.text } else { band.text });
+                    resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, tl!("More tabs")));
+                    egui::Popup::menu(&resp).show(|ui| {
+                        for (tab, shown) in left_out {
+                            if ui.steady_label(false, shown).clicked() {
+                                let _ = app.run("ui.tab", json!({"tab": tab}));
+                                ui.close();
+                            }
+                        }
+                    });
+                }
+                let tabs_end = ui.min_rect().max.x;
+                crate::chrome::file_pill(app, ui, krub_icons::chrome::pill_area(row, tabs_end, right - 8.0));
+            });
+        });
+    });
+}
+
+/// The buttons each tab's line starts with, the most used first (RIBBON.2, owner 2026-12-06):
+/// command ids or icon names; the rest of the tab follows them on the line. `*` keeps a tab
+/// whole, in its own order.
 pub(crate) fn line_keys(tab: &str) -> &'static [&'static str] {
     match tab {
+        // RIBBON.3 (owner, 2026-12-19, from his own arranged capsule line): Home's default line
+        // with 9 grouped capsules separated by explicit `__sep__:N` tokens.
         "Home" => &[
             "edit.paste",
+            "edit.cut",
+            "edit.copy",
             "edit.formatPainter",
+            "__sep__:1",
             "font",
             "size",
+            "__sep__:2",
+            "format.growFont",
+            "format.shrinkFont",
             "format.bold",
             "format.italic",
             "format.underline",
+            "format.superscript",
             "format.highlight",
             "format.color",
+            "__sep__:3",
             "para.bullets",
             "para.numbering",
+            "para.multilevel",
+            "__sep__:4",
+            "para.outdent",
+            "para.indent",
+            "__sep__:5",
             "para.alignLeft",
             "para.alignCenter",
             "para.alignRight",
             "para.thaiDistribute",
-            "edit.copy",
+            "__sep__:6",
             "view.marks",
-            "format.growFont",
-            "format.superscript",
-            "format.border",
-            // With the ribbon full width (owner, 2026-11-24) these come back when there is room.
-            "para.justify",
-            "format.strikethrough",
-            "para.lineSpacing",
-            "format.clear",
-            "para.outdent",
-            "para.indent",
+            "__sep__:7",
+            "edit.find",
+            "replace",
+            "__sep__:8",
             "para_style_box",
         ],
         "Insert" => &[
@@ -462,12 +515,14 @@ pub(crate) fn line_keys(tab: &str) -> &'static [&'static str] {
             "insert.chart",
             "insert.smartArt",
             "link",
+            "ui.qrCode",
             "bookmark",
             "review.newComment",
             "insert.header",
             "insert.footer",
             "insert.pageNumber",
             "insert.textBox",
+            "ui.stampPane",
             "wordArt",
             "insert.dropCap",
             "insert.dateTime",
@@ -490,16 +545,21 @@ pub(crate) fn line_keys(tab: &str) -> &'static [&'static str] {
         ],
         "Layout" => &[
             "layout.textDirection",
+            "__sep__:1",
             "layout.margins",
             "layout.orientation",
             "layout.size",
+            "__sep__:2",
+            "ui.rotatePage",
+            "__sep__:3",
             "layout.columns",
             "layout.break",
             "layout.lineNumbers",
+            "__sep__:4",
             "arrange.position",
             "arrange.bringForward",
             "arrange.sendBackward",
-            "arrange.selectionPane",
+            "ui.selectionPane",
             "arrange.align",
         ],
         "References" => &[
@@ -559,7 +619,9 @@ pub(crate) fn line_keys(tab: &str) -> &'static [&'static str] {
             "outline.firstLineOnly",
             "outline.close",
         ],
-        "Mailings" => &["mailings.start", "mailings.recipients", "mailings.insertField", "mailings.preview", "mailings.finish"],
+        "Mailings" => {
+            &["mailings.start", "mailings.recipients", "mailings.insertField", "mailings.preview", "mailings.finish", "mailings.backToTemplate"]
+        }
         "Review" => &[
             "review.spelling",
             "review.thesaurus",
@@ -584,22 +646,37 @@ pub(crate) fn line_keys(tab: &str) -> &'static [&'static str] {
             "view.printLayout",
             "view.webLayout",
             "view.outline",
+            "__sep__:1",
             "view.focus",
             "view.immersive",
+            "__sep__:2",
             "view.navigationPane",
             "view.ruler",
             "view.gridlines",
             "view.textBoundaries",
+            "__sep__:3",
             "zoom",
+            // 100% right after Zoom (owner, 2026-12-07), then Zoom Out and Zoom In.
+            "view.zoom100",
             "view.zoomOut",
             "view.zoomIn",
+            "__sep__:4",
             "view.onePage",
             "view.multiplePages",
+            // BOOKVIEW.1 (owner, 2026-12-15): the cover alone, then facing spreads.
+            "view.bookPages",
             "view.pageWidth",
+            "__sep__:5",
             "view.darkMode",
         ],
         _ => &["*"],
     }
+}
+
+/// Whether a tab's line starts with only its [`line_keys`] (HOMEDEFAULT, owner 2026-12-07): the
+/// tab's other buttons wait in More's tray until the user adds them; Reset hides them again.
+pub(crate) fn line_only(tab: &str) -> bool {
+    tab == "Home"
 }
 
 /// Draw the current tab's groups (and the custom groups the user added to it).
@@ -633,7 +710,6 @@ fn draw_tab_body(app: &mut WordApp, ui: &mut Ui) {
         "View" => view(app, ui),
         "Developer" => developer(app, ui),
         "Zotero" => zotero(app, ui),
-        "Help" => help(app, ui),
         "Equation" if app.session.math.is_some() => crate::equation_tab::show(app, ui),
         "Outlining" => outlining(app, ui),
         _ => home(app, ui),
@@ -648,28 +724,124 @@ pub fn show_body(app: &mut WordApp, ui: &mut Ui) {
     if app.session.view.read_mode || app.ui.ribbon_collapsed {
         return;
     }
+    let (above, below) = body_pads(app);
+    egui::Panel::top("ribbon")
+        .exact_size(body_height(app))
+        .show_separator_line(false)
+        .frame(egui::Frame::NONE.fill(t.ribbon).inner_margin(egui::Margin { left: 8, right: 8, top: above as i8, bottom: below as i8 }))
+        .show(ui, |ui| show_body_inner(app, ui, t));
+}
+
+/// True when `pos` lies over the floating Liquid Glass ribbon overlay drawn in this frame.
+pub fn is_overlay_point(ctx: &egui::Context, pos: egui::Pos2) -> bool {
+    ctx.data(|d| d.get_temp::<Rect>(egui::Id::new("krub_ribbon_overlay_rect"))).is_some_and(|r| r.contains(pos))
+}
+
+/// The ribbon floating over the canvas, made of the same glass as the side panels ([`krub_glass`]).
+pub fn show_overlay(app: &mut WordApp, ui: &mut Ui) {
+    let t = Tokens::get(ui.ctx());
+    let ctx = ui.ctx().clone();
+    if !app.has_document() || app.session.view.focus_mode || app.session.view.read_mode {
+        ctx.data_mut(|d| d.insert_temp(egui::Id::new("krub_ribbon_overlay_rect"), Rect::NOTHING));
+        return;
+    }
+    let style = app.ui.ribbon_style;
+    let full_glass = style.full_glass();
+    let show_body_row = !app.ui.ribbon_collapsed;
+    if !full_glass && !show_body_row {
+        ctx.data_mut(|d| d.insert_temp(egui::Id::new("krub_ribbon_overlay_rect"), Rect::NOTHING));
+        return;
+    }
+
+    let win = ctx.content_rect();
+    let body_h = if show_body_row { body_height(app) } else { 0.0 };
+    let y0 = if full_glass { win.min.y } else { win.min.y + krub_icons::chrome::ONE_BAR_H };
+    let total_h = if full_glass { krub_icons::chrome::ONE_BAR_H + body_h } else { body_h };
+    let overlay_rect = Rect::from_min_size(pos2(win.min.x, y0), vec2(win.width(), total_h));
+    ctx.data_mut(|d| d.insert_temp(egui::Id::new("krub_ribbon_overlay_rect"), overlay_rect));
+
+    // Paint the clean Apple Pages-style bright translucent bar across the full width (with zero
+    // vertical side-panel seam or scrollbar blip showing through).
+    let backdrop_rect = overlay_rect;
+
+    let area_id = if full_glass { egui::Id::new("liquid_glass_chrome") } else { egui::Id::new("liquid_glass_ribbon") };
+    egui::Area::new(area_id).order(egui::Order::Middle).fixed_pos(overlay_rect.min).movable(false).interactable(true).show(&ctx, |ui| {
+        ui.set_min_size(overlay_rect.size());
+        ui.set_max_size(overlay_rect.size());
+        let bg_painter = ui.painter().with_clip_rect(backdrop_rect);
+        // The same glass as the side panels, with a line where it ends.
+        app.glass.surface(&bg_painter, backdrop_rect, 0.0, t.dark, app.ui.glass_opacity);
+        krub_icons::chrome::bottom_edge(&bg_painter, backdrop_rect, t.dark);
+
+        if full_glass {
+            let tabs = prepare_tabs(app);
+            let mac = app.integrated_titlebar;
+            let left = if mac { app.mac_titlebar.content_left } else { krub_glass::GAP };
+            let tab_rect = Rect::from_min_size(
+                pos2(overlay_rect.min.x + left, overlay_rect.min.y + krub_icons::chrome::ONE_BAR_GAP),
+                vec2(
+                    (overlay_rect.width() - left - 10.0).max(0.0),
+                    (krub_icons::chrome::ONE_BAR_H - krub_icons::chrome::ONE_BAR_GAP - krub_icons::chrome::ONE_BAR_FOOT).max(1.0),
+                ),
+            );
+            let mut child = ui.new_child(egui::UiBuilder::new().max_rect(tab_rect));
+            show_tabs_inner(app, &mut child, &tabs, t, true);
+        }
+
+        if show_body_row {
+            let body_y = if full_glass { overlay_rect.min.y + krub_icons::chrome::ONE_BAR_H } else { overlay_rect.min.y };
+            let (above, below) = body_pads(app);
+            let body_rect = Rect::from_min_size(
+                pos2(overlay_rect.min.x + krub_glass::GAP, body_y + above),
+                vec2((overlay_rect.width() - 2.0 * krub_glass::GAP).max(0.0), (body_h - above - below).max(1.0)),
+            );
+            let mut child = ui.new_child(egui::UiBuilder::new().max_rect(body_rect));
+            show_body_inner(app, &mut child, t);
+        }
+    });
+}
+
+fn show_body_inner(app: &mut WordApp, ui: &mut Ui, t: Tokens) {
     let mut user_tabs = app.session.ribbon.tabs().into_owned();
     user_tabs.retain(|t| !cfg!(target_arch = "wasm32") || t.name != "Zotero");
-    egui::Panel::top("ribbon")
-        // One line of small buttons with the ribbon's padding above and below.
-        .exact_size(crate::widgets::line_button().0 + 10.0)
-        .frame(
-            // No outline: its top edge drew a grey line between the active tab and the ribbon. The
-            // panel's own divider still separates the ribbon from the ruler below.
-            egui::Frame::NONE.fill(t.ribbon).inner_margin(egui::Margin { left: 8, right: 8, top: 5, bottom: 5 }),
-        )
-        .show(ui, |ui| {
-            // Right-click on the ribbon (outside a button): Customize Ribbon. Registered first, so
-            // the buttons drawn over it keep their own clicks.
-            // No document open (#1129): every command is greyed out but Help's.
-            if !app.has_document() && app.ui.tab != "Help" {
-                ui.disable();
-            }
-            let bg = ui.interact(ui.max_rect(), ui.id().with("ribbon_background"), Sense::click());
-            bg.context_menu(|ui| crate::widgets::customize_menu_items(ui, app));
-            let entry = user_tabs.iter().find(|e| e.name == app.ui.tab);
-            let view_w = ui.available_width();
-            let scroll = egui::ScrollArea::horizontal().scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden).show(ui, |ui| {
+    let bubbles = app.ui.ribbon_style.has_bubbles();
+    // Right-click on the ribbon (outside a button): Customize Ribbon. Registered first, so
+    // the buttons drawn over it keep their own clicks.
+    // No document open (#1129): every command is greyed out.
+    if !app.has_document() {
+        ui.disable();
+    }
+    let bg = ui.interact(ui.max_rect(), ui.id().with("ribbon_background"), Sense::click());
+    bg.context_menu(|ui| crate::widgets::customize_menu_items(ui, app));
+    let entry = user_tabs.iter().find(|e| e.name == app.ui.tab);
+    // The customize button sits outside the scrolling line, at the ribbon's right end, so
+    // it is always in reach however long the line is (RIBBON.2).
+    let side = crate::widgets::line_button().0;
+    let mut view_w = (ui.available_width() - side - 8.0).max(0.0);
+    // The arrows of a line wider than the window stand beside it, not over its capsules: on the
+    // right while it is wider, on the left once it is scrolled.
+    let cue = krub_icons::chrome::SCROLL_CUE_W;
+    let scrolled_id = egui::Id::new(("ribbon_line_scrolled", app.ui.tab.clone()));
+    let wide = ui.data(|d| d.get_temp::<f32>(egui::Id::new("ribbon_line_width"))).is_some_and(|w| w > view_w + 0.5);
+    let left_cue = if wide && ui.data(|d| d.get_temp(scrolled_id)).unwrap_or(false) { cue } else { 0.0 };
+    let right_cue = if wide { cue } else { 0.0 };
+    view_w = (view_w - left_cue - right_cue).max(0.0);
+    let mut line_area = ui.available_rect_before_wrap();
+    line_area.min.x = (line_area.min.x + left_cue).min(line_area.max.x);
+    let tray_id = egui::Id::new("ribbon_line_tray");
+    let last_tray: Tray = ui.data(|d| d.get_temp(tray_id)).unwrap_or_default();
+    // SIZEGUARD.1: a line wider than the window scrolls with the mouse wheel as well as
+    // the edge chevrons; keep the floating scrollbar hidden so hovering the bottom of the
+    // ribbon does not expand a dark bar over the toolbar.
+    ui.style_mut().always_scroll_the_only_direction = true;
+    let line_scroll = egui::ScrollArea::horizontal()
+        .max_width(view_w)
+        .max_height(crate::widgets::line_button().0 + 6.0)
+        .auto_shrink([true, true])
+        .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden);
+    let scroll = ui
+        .scope_builder(egui::UiBuilder::new().max_rect(line_area), |ui| {
+            line_scroll.show(ui, |ui| {
                 let ribbon_row = egui::UiBuilder::new()
                     .layout(egui::Layout::left_to_right(egui::Align::Center).with_cross_align(egui::Align::Min))
                     .ui_stack_info(egui::UiStackInfo::default().with_tag(crate::widgets::RIBBON_CONTROL_TAG));
@@ -689,46 +861,115 @@ pub fn show_body(app: &mut WordApp, ui: &mut Ui) {
                     let items = line_census(app, ui, entry);
                     let (order, priority) = line_order(app, &app.ui.tab, &items);
                     let customizable = !items.is_empty();
-                    // More's footprint (with the space before it) as drawn on the last frame.
-                    let more_id = egui::Id::new("ribbon_line_more_w");
-                    let more_room = if customizable { ui.data(|d| d.get_temp::<f32>(more_id)).unwrap_or(110.0) + 10.0 } else { 0.0 };
-                    // Measured from where the line starts, so the centring gap never changes what fits.
-                    crate::widgets::set_line_limit(&ctx, Some(start + view_w - more_room));
-                    // What fits, most important first: the tab's own order of importance, or the
-                    // user's order (the last ones go to More first), from each button's width as
-                    // drawn on earlier frames.
+                    // Every button of the line is drawn (RIBBON.2, owner 2026-12-06: nothing is
+                    // hidden behind More); a line wider than the window scrolls, with edge cues.
+                    crate::widgets::set_line_limit(&ctx, None);
                     let widths_id = egui::Id::new(("ribbon_line_widths", app.ui.tab.clone()));
                     let mut widths: std::collections::HashMap<String, f32> = ui.data(|d| d.get_temp(widths_id)).unwrap_or_default();
-                    let budget = view_w - more_room + 4.0;
-                    let mut used = 0.0;
-                    let mut included: Vec<&str> = Vec::new();
-                    for key in &priority {
-                        let est = items.iter().find(|i| &i.key == key).map_or(48.0, |i| i.est);
-                        let w = widths.get(key).copied().unwrap_or(est);
-                        if used + w <= budget {
-                            used += w;
-                            included.push(key);
+                    let included: Vec<&str> = priority.iter().map(String::as_str).collect();
+                    let visible_keys: Vec<&String> = order.iter().filter(|k| included.contains(&k.as_str())).collect();
+                    let has_explicit_sep = visible_keys.iter().any(|k| is_sep(k));
+                    // Group consecutive items into capsule runs: when the user has explicit separators
+                    // on the line, split strictly at those separators; otherwise split automatically by
+                    // ribbon group name.
+                    let mut group_runs: Vec<(Option<&String>, Vec<&String>)> = Vec::new();
+                    let mut pending_sep: Option<&String> = None;
+                    let mut last_auto_group: Option<&str> = None;
+                    for key in visible_keys {
+                        if is_sep(key) {
+                            if pending_sep.is_none() {
+                                pending_sep = Some(key);
+                            }
+                            continue;
+                        }
+                        if has_explicit_sep {
+                            if let Some(sep_key) = pending_sep.take() {
+                                group_runs.push((Some(sep_key), vec![key]));
+                            } else if let Some((_, run)) = group_runs.last_mut() {
+                                run.push(key);
+                            } else {
+                                group_runs.push((None, vec![key]));
+                            }
+                        } else {
+                            let group = items.iter().find(|i| &i.key == key).map_or("", |i| i.group.as_str());
+                            if last_auto_group == Some(group)
+                                && let Some((_, run)) = group_runs.last_mut()
+                            {
+                                run.push(key);
+                            } else {
+                                group_runs.push((None, vec![key]));
+                                last_auto_group = Some(group);
+                            }
                         }
                     }
-                    // One button at a time, in order, with a divider where the group changes.
                     crate::widgets::set_no_group_dividers(&ctx, true);
                     let top = ui.cursor().min.y;
                     let h = crate::widgets::line_button().0;
                     let mut drawn: Vec<(String, Rect)> = Vec::new();
-                    let mut last_group: Option<&str> = None;
-                    for key in order.iter().filter(|k| included.contains(&k.as_str())) {
-                        let group = items.iter().find(|i| &i.key == key).map_or("", |i| i.group.as_str());
-                        let x0 = ui.cursor().min.x;
-                        if last_group.is_some_and(|g| g != group) {
-                            ui.add_space(2.0);
-                            let x = ui.cursor().min.x;
-                            ui.painter().line_segment([pos2(x, top + 5.0), pos2(x, top + h - 5.0)], egui::Stroke::new(1.0, t.border));
-                            ui.add_space(3.0);
+                    let mut first_group = true;
+                    let sep_color = if t.dark {
+                        egui::Color32::from_rgba_unmultiplied(255, 255, 255, 38)
+                    } else {
+                        egui::Color32::from_rgba_unmultiplied(15, 23, 42, 32)
+                    };
+                    for (sep_before, keys) in group_runs {
+                        if !first_group {
+                            if let Some(sep_key) = sep_before
+                                && last_tray.open
+                            {
+                                // While customizing, show an explicit separator as a subtle draggable handle
+                                // so the user can move it or drag it off the ribbon to merge capsules.
+                                ui.add_space(2.0);
+                                let (sr, _) = ui.allocate_exact_size(vec2(12.0, h), Sense::hover());
+                                ui.painter().line_segment(
+                                    [pos2(sr.center().x, top + 6.0), pos2(sr.center().x, top + h - 6.0)],
+                                    egui::Stroke::new(2.0, t.checked_border),
+                                );
+                                drawn.push((sep_key.clone(), sr));
+                                ui.add_space(2.0);
+                            } else if bubbles {
+                                ui.add_space(7.0);
+                            } else {
+                                ui.add_space(3.0);
+                                let x = ui.cursor().min.x;
+                                ui.painter().line_segment([pos2(x, top + 5.0), pos2(x, top + h - 5.0)], egui::Stroke::new(1.0, sep_color));
+                                ui.add_space(4.0);
+                            }
                         }
-                        if let Some(r) = draw_one(app, ui, entry, key, top, h) {
-                            widths.insert(key.clone(), r.max.x - x0 + 2.0);
-                            drawn.push((key.clone(), r));
-                            last_group = Some(group);
+                        if bubbles {
+                            let pill_slot = ui.painter().add(egui::Shape::Noop);
+                            let pill_left = ui.cursor().min.x;
+                            ui.add_space(6.0);
+                            let mut any_drawn = false;
+                            let mut max_x = pill_left + 6.0;
+                            for key in keys {
+                                let x0 = ui.cursor().min.x;
+                                if let Some(r) = draw_one(app, ui, entry, key, top, h) {
+                                    widths.insert(key.clone(), r.max.x - x0 + 2.0);
+                                    max_x = max_x.max(r.max.x);
+                                    drawn.push((key.clone(), r));
+                                    any_drawn = true;
+                                }
+                            }
+                            if any_drawn {
+                                ui.add_space(6.0);
+                                let line = Rect::from_min_max(pos2(pill_left, top), pos2(max_x + 6.0, top + h));
+                                ui.painter().set(pill_slot, krub_icons::chrome::capsule(krub_icons::chrome::capsule_rect(line), t.dark));
+                                first_group = false;
+                            }
+                        } else {
+                            let mut any_drawn = false;
+                            for key in keys {
+                                let x0 = ui.cursor().min.x;
+                                if let Some(r) = draw_one(app, ui, entry, key, top, h) {
+                                    widths.insert(key.clone(), r.max.x - x0 + 2.0);
+                                    drawn.push((key.clone(), r));
+                                    any_drawn = true;
+                                }
+                            }
+                            if any_drawn {
+                                first_group = false;
+                            }
                         }
                     }
                     ui.data_mut(|d| d.insert_temp(widths_id, widths));
@@ -736,47 +977,59 @@ pub fn show_body(app: &mut WordApp, ui: &mut Ui) {
                     crate::widgets::set_line_limit(&ctx, None);
                     crate::widgets::set_line(&ctx, None);
                     crate::widgets::set_compact(&ctx, false);
-                    let mut tray = None;
-                    if customizable {
-                        let before = ui.cursor().min.x;
-                        tray = Some(more_button(app, ui, entry, &items, &order));
-                        let more_w = ui.cursor().min.x - before;
-                        ui.data_mut(|d| d.insert_temp(more_id, more_w));
-                    }
+                    // The tray as the customize button drew it on the last frame (it is drawn
+                    // after the line, outside the scroll area).
                     let line_rect = Rect::from_min_max(pos2(ui.max_rect().min.x, top - 5.0), pos2(ui.max_rect().max.x, top + h + 5.0));
-                    line_drag(app, ui, line_rect, &drawn, &items, &order, tray.unwrap_or_default());
+                    line_drag(app, ui, line_rect, &drawn, &items, &order, last_tray.clone());
                     let w = ui.cursor().min.x - start;
                     if last.is_none_or(|l| (l - w).abs() > 0.5) {
                         ui.data_mut(|d| d.insert_temp(wid, w));
                         ui.ctx().request_discard("ribbon line width");
                     }
-                });
-            });
-            // The bar is hidden, so a row wider than the window would be clipped with no sign. Edge chevrons show
-            // where more is and scroll it on click. Every command also stays reachable through Search Commands.
-            let r = scroll.inner_rect;
-            let overflow = scroll.content_size.x - r.width();
-            let offset = scroll.state.offset.x;
-            let step = 160.0;
-            let mut next = None;
-            if offset > 1.0 {
-                let left = Rect::from_min_max(r.left_top(), pos2(r.left() + 18.0, r.bottom()));
-                if edge_cue(ui, left, "‹", tl!("Scroll ribbon left"), &t) {
-                    next = Some(offset - step);
-                }
-            }
-            if overflow - offset > 1.0 {
-                let right = Rect::from_min_max(pos2(r.right() - 18.0, r.top()), r.right_bottom());
-                if edge_cue(ui, right, "›", tl!("Scroll ribbon right"), &t) {
-                    next = Some(offset + step);
-                }
-            }
-            if let Some(x) = next {
-                let mut state = scroll.state;
-                state.offset.x = x.clamp(0.0, overflow.max(0.0));
-                state.store(ui.ctx(), scroll.id);
-            }
-        });
+                    (customizable, items, order)
+                })
+                .inner
+            })
+        })
+        .inner;
+    // The bar is hidden, so a row wider than the window would be clipped with no sign. Edge chevrons show
+    // where more is and scroll it on click. Every command also stays reachable through Search Commands.
+    let r = scroll.inner_rect;
+    let overflow = scroll.content_size.x - r.width();
+    let offset = scroll.state.offset.x;
+    let step = 160.0;
+    let mut next = None;
+    ui.data_mut(|d| d.insert_temp(scrolled_id, offset > 1.0));
+    if offset > 1.0 {
+        let left = Rect::from_min_max(pos2(r.left() - cue, r.top()), r.left_bottom());
+        if edge_cue(ui, left, "‹", tl!("Scroll ribbon left"), &t) {
+            next = Some(offset - step);
+        }
+    }
+    if overflow - offset > 1.0 {
+        let right = Rect::from_min_max(r.right_top(), pos2(r.right() + cue, r.bottom()));
+        if edge_cue(ui, right, "›", tl!("Scroll ribbon right"), &t) {
+            next = Some(offset + step);
+        }
+    }
+    if let Some(x) = next {
+        let mut state = scroll.state;
+        state.offset.x = x.clamp(0.0, overflow.max(0.0));
+        state.store(ui.ctx(), scroll.id);
+    }
+    let (customizable, items, order) = scroll.inner;
+    let tray = if customizable {
+        let right_edge = r.left() + scroll.content_size.x.min(r.width()) + right_cue;
+        let at = Rect::from_min_size(pos2(right_edge + 6.0, r.top()), vec2(side, side));
+        let row = egui::UiBuilder::new()
+            .max_rect(at)
+            .layout(egui::Layout::left_to_right(egui::Align::Center))
+            .ui_stack_info(egui::UiStackInfo::default().with_tag(crate::widgets::RIBBON_CONTROL_TAG));
+        ui.scope_builder(row, |ui| more_button(app, ui, entry, &items, &order)).inner
+    } else {
+        Tray::default()
+    };
+    ui.data_mut(|d| d.insert_temp(tray_id, tray));
 }
 
 /// The selection's formatting (`format.state`), worked out once a frame: the one-line ribbon draws
@@ -807,11 +1060,112 @@ fn line_census(app: &mut WordApp, ui: &mut Ui, entry: Option<&wordcraft_engine::
     crate::widgets::census(&ctx)
 }
 
-/// The order the line draws `items` in and the order they get room in: the user's arrangement of
-/// `tab` (both the same: the last go to More first), else the tab's own list (drawn in the tab's
-/// order, room by its importance), else, for a tab without a list, everything.
-pub(crate) fn line_order(app: &WordApp, tab: &str, items: &[crate::widgets::LineItem]) -> (Vec<String>, Vec<String>) {
+/// The order the line draws `items` in (twice, the same: every button is drawn since RIBBON.2):
+/// the user's arrangement of `tab`, else the tab's list of most-used buttons and then the rest of
+/// the tab, else, for a tab without a list, everything.
+const SEP_KEY: &str = "__sep__";
+const SEP_PREFIX: &str = "__sep__:";
+
+fn is_sep(key: &str) -> bool {
+    key == SEP_KEY || key.starts_with(SEP_PREFIX)
+}
+
+fn next_sep_key(order: &[String]) -> String {
+    let mut n = 1usize;
+    loop {
+        let cand = format!("{SEP_PREFIX}{n}");
+        if !order.contains(&cand) {
+            return cand;
+        }
+        n += 1;
+    }
+}
+
+/// Remove leading, trailing, or consecutive duplicate separator tokens.
+fn clean_seps(order: Vec<String>) -> Vec<String> {
+    let mut out: Vec<String> = Vec::with_capacity(order.len());
+    for k in order {
+        if is_sep(&k) && (out.is_empty() || out.last().is_some_and(|p| is_sep(p))) {
+            continue;
+        }
+        out.push(k);
+    }
+    while out.last().is_some_and(|p| is_sep(p)) {
+        out.pop();
+    }
+    out
+}
+
+/// Convert automatic group boundaries in `order` into explicit separator tokens so inserting
+/// a manual separator splits one capsule without merging the existing groups.
+fn materialize_separators(order: &[String], items: &[crate::widgets::LineItem]) -> Vec<String> {
+    if order.iter().any(|k| is_sep(k)) {
+        return order.to_vec();
+    }
+    let mut out: Vec<String> = Vec::with_capacity(order.len() + 6);
+    let mut last_group: Option<&str> = None;
+    for k in order {
+        let group = items.iter().find(|i| &i.key == k).map_or("", |i| i.group.as_str());
+        if last_group.is_some_and(|g| g != group) {
+            out.push(next_sep_key(&out));
+        }
+        out.push(k.clone());
+        last_group = Some(group);
+    }
+    clean_seps(out)
+}
+
+/// Build a preset arrangement with explicit group separators for `tab`.
+fn preset_order(tab: &str, preset: &str, items: &[crate::widgets::LineItem]) -> Vec<String> {
     let key_of = |k: &str| items.iter().find(|i| i.is(k)).map(|i| i.key.clone());
+    match preset {
+        "compact" => {
+            let compact_keys: Vec<String> = if tab == "Home" {
+                [
+                    "edit.paste",
+                    "font",
+                    "size",
+                    "format.bold",
+                    "format.italic",
+                    "format.underline",
+                    "format.color",
+                    "para.alignLeft",
+                    "para.alignCenter",
+                    "para.alignRight",
+                    "para.thaiDistribute",
+                    "edit.find",
+                    "para_style_box",
+                ]
+                .into_iter()
+                .filter_map(key_of)
+                .collect()
+            } else {
+                // Take the first 2 controls from each group on other tabs.
+                let mut seen: std::collections::HashMap<&str, usize> = std::collections::HashMap::new();
+                items
+                    .iter()
+                    .filter(|i| {
+                        let count = seen.entry(i.group.as_str()).or_insert(0);
+                        *count += 1;
+                        *count <= 2
+                    })
+                    .map(|i| i.key.clone())
+                    .collect()
+            };
+            materialize_separators(&compact_keys, items)
+        }
+        "full" => {
+            let all: Vec<String> = items.iter().map(|i| i.key.clone()).collect();
+            materialize_separators(&all, items)
+        }
+        _ => Vec::new(),
+    }
+}
+
+pub(crate) fn line_order(app: &WordApp, tab: &str, items: &[crate::widgets::LineItem]) -> (Vec<String>, Vec<String>) {
+    let key_of = |k: &str| {
+        if is_sep(k) { Some(k.to_string()) } else { items.iter().find(|i| i.is(k)).map(|i| i.key.clone()) }
+    };
     let dedup = |v: Vec<String>| {
         let mut out: Vec<String> = Vec::new();
         for k in v {
@@ -819,7 +1173,7 @@ pub(crate) fn line_order(app: &WordApp, tab: &str, items: &[crate::widgets::Line
                 out.push(k);
             }
         }
-        out
+        clean_seps(out)
     };
     if let Some(custom) = app.ui.ribbon_line.get(tab) {
         let order = dedup(custom.iter().filter_map(|k| key_of(k)).collect());
@@ -830,9 +1184,28 @@ pub(crate) fn line_order(app: &WordApp, tab: &str, items: &[crate::widgets::Line
         let all: Vec<String> = items.iter().map(|i| i.key.clone()).collect();
         return (all.clone(), all);
     }
-    let order = items.iter().filter(|i| defaults.iter().any(|k| i.is(k))).map(|i| i.key.clone()).collect();
-    let priority = dedup(defaults.iter().filter_map(|k| key_of(k)).collect());
-    (order, priority)
+    // RIBBON.2 (owner, 2026-12-06): every button on the line, the most used first, in the list's
+    // order, then the rest of the tab in its own order.
+    let mut order = dedup(defaults.iter().filter_map(|k| key_of(k)).collect());
+    // HOMEDEFAULT (owner, 2026-12-07): Home's other buttons start in More's tray, where their +
+    // puts them on the line.
+    if !line_only(tab) {
+        let has_seps = order.iter().any(|k| is_sep(k));
+        let mut last_group: Option<&str> =
+            order.iter().rev().find(|k| !is_sep(k)).and_then(|k| items.iter().find(|i| &i.key == k)).map(|i| i.group.as_str());
+        for item in items {
+            if order.contains(&item.key) {
+                continue;
+            }
+            if has_seps && last_group.is_some_and(|g| g != item.group.as_str()) {
+                order.push(next_sep_key(&order));
+            }
+            order.push(item.key.clone());
+            last_group = Some(item.group.as_str());
+        }
+    }
+    let order = dedup(order);
+    (order.clone(), order)
 }
 
 /// Draw only the control keyed `key` of the tab at the cursor, `h` high from `top`, and take its
@@ -884,105 +1257,185 @@ fn more_button(
     order: &[String],
 ) -> Tray {
     let t = Tokens::get(ui.ctx());
-    ui.add_space(6.0);
-    let label = tl!("More");
-    let galley = ui.painter().layout_no_wrap(label.to_string(), crate::theme::regular(12.0), t.text);
-    let w = galley.size().x + crate::widgets::DROPDOWN + 18.0;
-    // The line's buttons' height and face, so More reads as one of them (owner, 2026-11-23). A
-    // fixed id: its tray stays open while the buttons before it change.
-    let (r, _) = ui.allocate_exact_size(vec2(w, crate::widgets::line_button().0), Sense::hover());
+    // Since RIBBON.2 every button is on the line, so this only arranges it: an icon button the
+    // line's height, at the line's end.
+    let label = tl!("Customize the line");
+    let side = crate::widgets::line_button().0;
+    // A fixed id: its tray stays open while the buttons before it change.
+    let (r, _) = ui.allocate_exact_size(vec2(side, side), Sense::hover());
     let resp = ui.interact(r, egui::Id::new("krub_ribbon_line_more"), Sense::click());
     crate::widgets::ribbon_control_bg(ui, r, &resp, false, &t);
-    let gs = galley.size();
-    ui.painter().galley(pos2(r.min.x + 8.0, r.center().y - gs.y / 2.0), galley, t.text);
-    crate::icons::paint(
-        ui.painter(),
-        Rect::from_center_size(
-            pos2(r.max.x - 6.0 - crate::widgets::DROPDOWN / 2.0, r.center().y),
-            vec2(crate::widgets::DROPDOWN, crate::widgets::DROPDOWN),
-        ),
-        "dropdown",
-        t.icon,
-        t.icon,
-    );
-    let resp = resp.on_hover_text(tl!("Every button on this tab; drag them to arrange the line"));
-    resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, tl!("More")));
-    // A drag from the tray keeps it open until the drop (the pointer leaves it on the way).
+    crate::icons::paint(ui.painter(), Rect::from_center_size(r.center(), vec2(16.0, 16.0)), "optionsAdvanced", t.icon, t.icon);
+    let resp = resp.on_hover_text(tl!("Arrange this tab's buttons: drag to move them, drag off the line to hide them"));
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, label));
+    // Centered macOS-style Customize Toolbar sheet anchored below the ribbon in the middle of the window.
+    let open_id = egui::Id::new("krub_ribbon_customize_sheet_open");
+    let mut is_open: bool = ui.ctx().data(|d| d.get_temp(open_id)).unwrap_or(false);
+    if resp.clicked() {
+        is_open = !is_open;
+    }
     let dragging = ui.ctx().data(|d| d.get_temp::<LineDrag>(egui::Id::new(DRAG_ID))).is_some();
-    // So does a press on the line itself (it may start dragging one of its buttons).
     let band = r.y_range().expand(8.0);
     let on_line = ui.ctx().input(|i| i.pointer.any_down() && i.pointer.press_origin().is_some_and(|p| band.contains(p.y) && p.x < r.min.x));
-    let close = if dragging || on_line { egui::PopupCloseBehavior::IgnoreClicks } else { egui::PopupCloseBehavior::CloseOnClickOutside };
-    let max_w = (r.max.x - ui.ctx().content_rect().min.x - 16.0).clamp(240.0, 760.0);
+    let win = ui.ctx().content_rect();
+    let sheet_w = (win.width() - 48.0).clamp(320.0, 780.0);
+    let sheet_pos = pos2(win.center().x - sheet_w * 0.5, r.max.y + 10.0);
     let mut tray = Tray::default();
     let tab = app.ui.tab.clone();
-    let shown = egui::Popup::menu(&resp).align(egui::RectAlign::BOTTOM_END).close_behavior(close).show(|ui| {
-        // A menu's style draws widgets without outlines; the tab's font and size boxes need the
-        // ribbon's, so the tray draws in the app's normal style.
-        *ui.style_mut() = (*ui.ctx().global_style()).clone();
-        ui.set_min_width(max_w);
-        ui.set_max_width(max_w);
-        // What the tray is for, first (as a toolbar's customize sheet says it).
-        ui.label(egui::RichText::new(tl!("Drag the buttons you use onto the line…")).size(13.0).color(t.text));
-        ui.add_space(4.0);
-        // As tall as the window allows under the line (it was a fixed 560 pt, so Review's Protect
-        // and Ink groups sat out of sight), with a scroll bar that shows whenever it scrolls.
-        let max_h = (ui.ctx().content_rect().bottom() - r.max.y - 96.0).max(240.0);
-        ui.spacing_mut().scroll = egui::style::ScrollStyle::solid();
-        egui::ScrollArea::vertical().max_height(max_h).auto_shrink([false, true]).show(ui, |ui| {
-            let mut groups: Vec<&str> = Vec::new();
-            for i in items {
-                if !groups.contains(&i.group.as_str()) {
-                    groups.push(&i.group);
-                }
-            }
-            // Tile widths from the last frame, so the rows wrap before the tray's edge.
-            let widths_id = egui::Id::new(("ribbon_tray_widths", tab.clone()));
-            let mut widths: std::collections::HashMap<String, f32> = ui.data(|d| d.get_temp(widths_id)).unwrap_or_default();
-            let row_w = ui.available_width();
-            for group in groups {
-                let heading = if group.is_empty() { tl!("Other") } else { tl!(group) };
-                ui.label(egui::RichText::new(heading).size(12.0).strong().color(t.text_dim));
-                let members: Vec<&crate::widgets::LineItem> = items.iter().filter(|i| i.group == group).collect();
-                let mut rows: Vec<Vec<&crate::widgets::LineItem>> = vec![Vec::new()];
-                let mut used = 0.0;
-                for item in members {
-                    let w = widths.get(&item.key).copied().unwrap_or(150.0) + 6.0;
-                    if used + w > row_w && rows.last().is_some_and(|r| !r.is_empty()) {
-                        rows.push(Vec::new());
-                        used = 0.0;
-                    }
-                    used += w;
-                    if let Some(r) = rows.last_mut() {
-                        r.push(item);
-                    }
-                }
-                for row in rows {
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
-                        for item in row {
-                            let rect = tray_tile(app, ui, entry, item, order, &tab);
-                            widths.insert(item.key.clone(), rect.width());
-                            tray.tiles.push((item.key.clone(), rect));
-                        }
+    let mut close_now = false;
+    if is_open {
+        let ctx = ui.ctx().clone();
+        let sheet_bg =
+            if t.dark { egui::Color32::from_rgba_unmultiplied(34, 38, 50, 246) } else { egui::Color32::from_rgba_unmultiplied(252, 253, 255, 248) };
+        let sheet_frame = egui::Frame::NONE
+            .fill(sheet_bg)
+            .stroke(egui::Stroke::new(1.0, t.border_strong))
+            .corner_radius(14)
+            .shadow(egui::Shadow { offset: [0, 8], blur: 24, spread: 0, color: egui::Color32::from_black_alpha(if t.dark { 110 } else { 42 }) })
+            .inner_margin(egui::Margin::symmetric(16, 14));
+        let area_resp = egui::Area::new(egui::Id::new("krub_ribbon_customize_sheet"))
+            .order(egui::Order::Foreground)
+            .fixed_pos(sheet_pos)
+            .movable(false)
+            .show(&ctx, |ui| {
+                *ui.style_mut() = (*ctx.global_style()).clone();
+                sheet_frame.show(ui, |ui| {
+                    ui.set_min_width(sheet_w - 32.0);
+                    ui.set_max_width(sheet_w - 32.0);
+                    // macOS-style header caption
+                    ui.label(egui::RichText::new(tl!("Drag your favorite items into the toolbar…")).size(13.5).strong().color(t.text));
+                    ui.add_space(6.0);
+                    // Draggable group separator chip
+                    ui.horizontal_wrapped(|ui| {
+                        ui.spacing_mut().item_spacing = vec2(6.0, 4.0);
+                        let sep_frame = egui::Frame::new()
+                            .fill(t.checked.gamma_multiply(0.5))
+                            .stroke(egui::Stroke::new(1.0, t.checked_border))
+                            .corner_radius(10)
+                            .inner_margin(egui::Margin::symmetric(8, 3));
+                        let sep_tile = sep_frame.show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = 5.0;
+                                let (bar_r, _) = ui.allocate_exact_size(vec2(4.0, 16.0), Sense::hover());
+                                ui.painter().line_segment(
+                                    [pos2(bar_r.center().x, bar_r.min.y + 1.0), pos2(bar_r.center().x, bar_r.max.y - 1.0)],
+                                    egui::Stroke::new(2.0, t.checked_border),
+                                );
+                                ui.add(egui::Label::new(egui::RichText::new(tl!("Group separator")).size(12.0).strong()).selectable(false));
+                            });
+                        });
+                        let sep_rect = sep_tile.response.on_hover_text(tl!("Drag onto the ribbon between buttons to split a group")).rect;
+                        tray.tiles.push((SEP_KEY.to_string(), sep_rect));
                     });
-                }
-                ui.add_space(6.0);
-            }
-            ui.data_mut(|d| d.insert_temp(widths_id, widths));
-        });
-        ui.separator();
-        ui.horizontal(|ui| {
-            ui.label(egui::RichText::new(tl!("Drag along the line to move a button, or off it to remove it")).small().color(t.text_dim));
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let custom = app.ui.ribbon_line.contains_key(&tab);
-                if ui.add_enabled(custom, egui::Button::new(tl!("Reset"))).on_hover_text(tl!("Put this tab's line back as it was")).clicked() {
-                    app.ui.ribbon_line.remove(&tab);
-                }
+                    ui.add_space(6.0);
+                    let max_h = (win.bottom() - sheet_pos.y - 140.0).max(220.0);
+                    ui.spacing_mut().scroll = egui::style::ScrollStyle::solid();
+                    egui::ScrollArea::vertical().max_height(max_h).auto_shrink([false, true]).show(ui, |ui| {
+                        let mut groups: Vec<&str> = Vec::new();
+                        for i in items {
+                            if !groups.contains(&i.group.as_str()) {
+                                groups.push(&i.group);
+                            }
+                        }
+                        let widths_id = egui::Id::new(("ribbon_tray_widths", tab.clone()));
+                        let mut widths: std::collections::HashMap<String, f32> = ui.data(|d| d.get_temp(widths_id)).unwrap_or_default();
+                        let row_w = ui.available_width();
+                        for group in groups {
+                            let heading = if group.is_empty() { tl!("Other") } else { tl!(group) };
+                            ui.label(egui::RichText::new(heading).size(12.0).strong().color(t.text_dim));
+                            let members: Vec<&crate::widgets::LineItem> = items.iter().filter(|i| i.group == group).collect();
+                            let mut rows: Vec<Vec<&crate::widgets::LineItem>> = vec![Vec::new()];
+                            let mut used = 0.0;
+                            for item in members {
+                                let w = widths.get(&item.key).copied().unwrap_or(150.0) + 6.0;
+                                if used + w > row_w && rows.last().is_some_and(|r| !r.is_empty()) {
+                                    rows.push(Vec::new());
+                                    used = 0.0;
+                                }
+                                used += w;
+                                if let Some(r) = rows.last_mut() {
+                                    r.push(item);
+                                }
+                            }
+                            for row in rows {
+                                ui.horizontal(|ui| {
+                                    ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
+                                    for item in row {
+                                        let rect = tray_tile(app, ui, entry, item, order, &tab);
+                                        widths.insert(item.key.clone(), rect.width());
+                                        tray.tiles.push((item.key.clone(), rect));
+                                    }
+                                });
+                            }
+                            ui.add_space(6.0);
+                        }
+                        ui.data_mut(|d| d.insert_temp(widths_id, widths));
+                    });
+                    ui.add_space(4.0);
+                    ui.separator();
+                    ui.add_space(6.0);
+                    // macOS-style footer: default presets + Reset + app-colored Done button
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing = vec2(6.0, 4.0);
+                        ui.label(egui::RichText::new(tl!("…or choose a default set for the toolbar.")).size(12.0).color(t.text_dim));
+                        if ui.button(tl!("Standard")).clicked() {
+                            app.ui.ribbon_line.remove(&tab);
+                        }
+                        if ui.button(tl!("Compact")).clicked() {
+                            let p = preset_order(&tab, "compact", items);
+                            if !p.is_empty() {
+                                set_line_order(app, &tab, p);
+                            }
+                        }
+                        if ui.button(tl!("All buttons")).clicked() {
+                            let p = preset_order(&tab, "full", items);
+                            if !p.is_empty() {
+                                set_line_order(app, &tab, p);
+                            }
+                        }
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            let done_bg = if t.dark { egui::Color32::from_rgb(0x3B, 0x82, 0xF6) } else { t.tab_strip };
+                            if ui
+                                .add(
+                                    egui::Button::new(egui::RichText::new(tl!("Done")).color(egui::Color32::WHITE).strong())
+                                        .fill(done_bg)
+                                        .corner_radius(6),
+                                )
+                                .clicked()
+                            {
+                                close_now = true;
+                            }
+                            let custom = app.ui.ribbon_line.contains_key(&tab);
+                            if ui
+                                .add_enabled(custom, egui::Button::new(tl!("Reset")))
+                                .on_hover_text(tl!("Put this tab's line back as it was"))
+                                .clicked()
+                            {
+                                app.ui.ribbon_line.remove(&tab);
+                            }
+                        });
+                    });
+                });
             });
-        });
-    });
-    tray.open = shown.is_some();
+        // Close on Escape, or click outside both the sheet and the ribbon (when not dragging).
+        if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+            close_now = true;
+        } else if !dragging
+            && !on_line
+            && !resp.clicked()
+            && ctx.input(|i| i.pointer.any_pressed())
+            && let Some(p) = ctx.input(|i| i.pointer.press_origin())
+            && !area_resp.response.rect.contains(p)
+            && !r.contains(p)
+        {
+            close_now = true;
+        }
+        tray.open = !close_now;
+    }
+    if close_now {
+        is_open = false;
+    }
+    ui.ctx().data_mut(|d| d.insert_temp(open_id, is_open));
     tray
 }
 
@@ -1126,9 +1579,13 @@ fn line_drag(
         }
         // The button's icon and name under the pointer; a − when it would come off the line.
         let item = items.iter().find(|i| i.key == d.key);
-        let name = item.map_or(d.key.clone(), |i| tl!(&i.name).replace('\n', " "));
+        let name = if is_sep(&d.key) { tl!("Group separator").to_string() } else { item.map_or(d.key.clone(), |i| tl!(&i.name).replace('\n', " ")) };
         // The boxes (font, size, style) have no icon of their own.
-        let icon = item.map(|i| i.icon.clone()).filter(|i| !i.is_empty() && !matches!(i.as_str(), "font" | "size" | "para_style_box"));
+        let icon = if is_sep(&d.key) {
+            None
+        } else {
+            item.map(|i| i.icon.clone()).filter(|i| !i.is_empty() && !matches!(i.as_str(), "font" | "size" | "para_style_box"))
+        };
         let galley = painter.layout_no_wrap(name, crate::theme::regular(12.0), t.text);
         let icon_w = if icon.is_some() { 26.0 } else { 0.0 };
         let r = Rect::from_min_size(at + vec2(10.0, 10.0), galley.size() + vec2(16.0 + icon_w, 12.0));
@@ -1149,17 +1606,20 @@ fn line_drag(
     // Dropped.
     ctx.data_mut(|m| m.remove::<LineDrag>(id));
     let tab = app.ui.tab.clone();
-    let mut new: Vec<String> = order.iter().filter(|k| **k != d.key).cloned().collect();
+    let base: Vec<String> = if is_sep(&d.key) && over_line { materialize_separators(order, items) } else { order.to_vec() };
+    let mut new: Vec<String> = base.iter().filter(|k| **k != d.key).cloned().collect();
     if over_line {
         let pos = match drawn.get(index) {
             Some((k, _)) if *k == d.key => drawn.get(index + 1).and_then(|(n, _)| new.iter().position(|x| x == n)).unwrap_or(new.len()),
             Some((k, _)) => new.iter().position(|x| x == k).unwrap_or(new.len()),
             None => drawn.last().and_then(|(k, _)| new.iter().position(|x| x == k)).map_or(new.len(), |p| p + 1),
         };
-        new.insert(pos.min(new.len()), d.key);
+        let insert_key = if d.key == SEP_KEY { next_sep_key(&new) } else { d.key };
+        new.insert(pos.min(new.len()), insert_key);
     } else if !d.from_line {
         return;
     }
+    let new = clean_seps(new);
     if new != order {
         set_line_order(app, &tab, new);
     }
@@ -1174,22 +1634,22 @@ fn hf_menus(ui: &mut Ui, app: &mut WordApp) {
 
 /// The Header menu's items (the Insert tab and the Header & Footer pane).
 pub(crate) fn header_items(ui: &mut Ui, app: &mut WordApp) {
-    mi(ui, app, "Blank", "insert.header", json!({"preset": "blank"}));
-    mi(ui, app, "Blank (Three Columns)", "insert.header", json!({"preset": "blankThree"}));
-    mi(ui, app, "Document Title", "insert.header", json!({"preset": "title"}));
+    mi_icon(ui, app, "Blank", "header", "insert.header", json!({"preset": "blank"}));
+    mi_icon(ui, app, "Blank (Three Columns)", "colsMore", "insert.header", json!({"preset": "blankThree"}));
+    mi_icon(ui, app, "Document Title", "coverPage", "insert.header", json!({"preset": "title"}));
     ui.separator();
-    mi(ui, app, "Edit Header", "insert.editHeader", json!({}));
-    mi(ui, app, "Remove Header", "insert.removeHeader", json!({}));
+    mi_icon(ui, app, "Edit Header", "pencil", "insert.editHeader", json!({}));
+    mi_icon(ui, app, "Remove Header", "delete", "insert.removeHeader", json!({}));
 }
 
 /// The Footer menu's items.
 pub(crate) fn footer_items(ui: &mut Ui, app: &mut WordApp) {
-    mi(ui, app, "Blank", "insert.footer", json!({"preset": "blank"}));
-    mi(ui, app, "Blank (Three Columns)", "insert.footer", json!({"preset": "blankThree"}));
-    mi(ui, app, "Page Number", "insert.footer", json!({"preset": "pageNumber"}));
+    mi_icon(ui, app, "Blank", "footer", "insert.footer", json!({"preset": "blank"}));
+    mi_icon(ui, app, "Blank (Three Columns)", "colsMore", "insert.footer", json!({"preset": "blankThree"}));
+    mi_icon(ui, app, "Page Number", "pageNumber", "insert.footer", json!({"preset": "pageNumber"}));
     ui.separator();
-    mi(ui, app, "Edit Footer", "insert.editFooter", json!({}));
-    mi(ui, app, "Remove Footer", "insert.removeFooter", json!({}));
+    mi_icon(ui, app, "Edit Footer", "pencil", "insert.editFooter", json!({}));
+    mi_icon(ui, app, "Remove Footer", "delete", "insert.removeFooter", json!({}));
 }
 
 /// The Page Number menu's items.
@@ -1244,15 +1704,9 @@ fn two_lines(label: &str) -> String {
 /// A chevron over a ribbon edge that is also a button; `true` on the frame it is clicked.
 fn edge_cue(ui: &mut Ui, rect: Rect, glyph: &str, hint: &str, t: &Tokens) -> bool {
     let resp = ui.interact(rect, ui.id().with(glyph), Sense::click()).on_hover_text(hint);
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, hint));
     let ink = if resp.hovered() { t.text } else { t.text_dim };
-    ui.painter().rect_filled(rect, 0.0, t.ribbon);
-    crate::icons::paint(
-        ui.painter(),
-        Rect::from_center_size(rect.center(), vec2(18.0, 18.0)),
-        if glyph.contains('‹') || glyph.contains('❮') { "chevron-left" } else { "chevron-right" },
-        ink,
-        ink,
-    );
+    krub_icons::chrome::scroll_cue(ui.painter(), rect, glyph.contains('‹') || glyph.contains('❮'), ink);
     resp.clicked()
 }
 
@@ -1391,9 +1845,63 @@ pub(crate) fn border_items(ui: &mut Ui, app: &mut WordApp) {
     pic_item(ui, app, "Borders and Shading…", None, "borders", "para.borders", json!({}));
 }
 
+/// Page and section breaks, for the ribbon's menu and the Page pane's.
+pub(crate) fn break_items(ui: &mut Ui, app: &mut WordApp) {
+    ui.label(egui::RichText::new(tl!("Page Breaks")).strong());
+    for (l, k) in [("Page", "page"), ("Column", "column"), ("Text Wrapping", "textWrapping")] {
+        pic_item(ui, app, l, None, &break_picture(k), "layout.break", json!({"kind": k}));
+    }
+    ui.label(egui::RichText::new(tl!("Section Breaks")).strong());
+    for (l, k) in [("Next Page", "nextPage"), ("Continuous", "continuous"), ("Even Page", "evenPage"), ("Odd Page", "oddPage")] {
+        pic_item(ui, app, l, None, &break_picture(k), "layout.break", json!({"kind": k}));
+    }
+}
+
+/// The paragraph spacings of the Design tab: name and command value.
+const PARAGRAPH_SPACINGS: [(&str, &str); 7] = [
+    ("Default", "default"),
+    ("No Paragraph Space", "none"),
+    ("Compact", "compact"),
+    ("Tight", "tight"),
+    ("Open", "open"),
+    ("Relaxed", "relaxed"),
+    ("Double", "double"),
+];
+
+/// The translated name of paragraph spacing `value`. "Open" and "Double" mean something else
+/// elsewhere, so they are looked up in their own context.
+pub(crate) fn paragraph_spacing_name(value: &str) -> &'static str {
+    let name = PARAGRAPH_SPACINGS.iter().find(|(_, v)| *v == value).map_or("Default", |(n, _)| n);
+    crate::i18n::tc("paragraph spacing", name)
+}
+
+/// The Paragraph Spacing menu, for the ribbon and the Design pane.
+pub(crate) fn paragraph_spacing_items(ui: &mut Ui, app: &mut WordApp) {
+    let id = "design.paragraphSpacing";
+    for (_, v) in PARAGRAPH_SPACINGS {
+        let enabled = crate::widgets::enabled(app, id);
+        if menu_icon_button(ui, &format!("paraSpacing_{v}"), paragraph_spacing_name(v), "", enabled, false).clicked() {
+            crate::widgets::run_from_ribbon(app, id, json!({"value": v}));
+            ui.close();
+        }
+    }
+}
+
 /// A menu item with a small picture before its name (Layout's Margins, Text Direction, Orientation,
 /// Columns, Breaks and Line Numbers; Table Design's Borders; Table Layout's Select, Delete and
 /// AutoFit), as in Word. `checked` (`Some`) highlights the current setting.
+/// The picture of a Breaks item: PICMENU.3's for Page, Column, Next Page and Continuous, the
+/// older `brk_*` drawings for the rest.
+pub(crate) fn break_picture(kind: &str) -> String {
+    match kind {
+        "page" => "pm_break_page".into(),
+        "column" => "pm_break_column".into(),
+        "nextPage" => "pm_break_next".into(),
+        "continuous" => "pm_break_continuous".into(),
+        other => format!("brk_{other}"),
+    }
+}
+
 pub(crate) fn pic_item(ui: &mut Ui, app: &mut WordApp, label: &str, checked: Option<bool>, pic: &str, id: &str, params: Value) {
     let enabled = crate::widgets::enabled(app, id);
     let atom = ui.id().with(("layout picture", pic));
@@ -1438,7 +1946,8 @@ pub(crate) fn menu_icon_button(ui: &mut Ui, icon: &str, label: &str, shortcut: &
     if let Some(rect) = result.rect(atom) {
         let t = Tokens::get(ui.ctx());
         let (ink, accent) = if enabled { (t.icon, t.accent) } else { (t.text_disabled, t.text_disabled) };
-        icons::paint(ui.painter(), rect.shrink(1.0), icon, ink, accent);
+        // In colour in every menu, as on the ribbon.
+        krub_icons::tabler_colour::with_colour(&ui.ctx().clone(), true, || icons::paint(ui.painter(), rect.shrink(1.0), icon, ink, accent));
     }
     result.response.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Button, enabled, selected, label));
     result.response
@@ -1451,6 +1960,113 @@ pub(crate) fn mi_icon(ui: &mut Ui, app: &mut WordApp, label: &str, icon: &str, i
         crate::widgets::run_from_ribbon(app, id, params);
         ui.close();
     }
+}
+
+/// A picture from the shared set (`krub_icons::picture_menus`), in colour, for an object menu item.
+fn paint_menu_picture(ui: &Ui, rect: egui::Rect, pic: &str, enabled: bool) {
+    let t = Tokens::get(ui.ctx());
+    let ink = if enabled { t.icon } else { t.text_disabled };
+    krub_icons::tabler_colour::with_colour(ui.ctx(), true, || icons::paint(ui.painter(), rect.shrink(1.0), pic, ink, t.accent));
+}
+
+/// [`mi_check`] with a picture between the check mark and the label (Wrap Text, its sides).
+pub(crate) fn mi_icon_check(ui: &mut Ui, app: &mut WordApp, label: &str, pic: &str, checked: bool, id: &str, params: Value) {
+    let mark = egui::RichText::new("✓");
+    let mark = if checked { mark } else { mark.color(egui::Color32::TRANSPARENT) };
+    let enabled = crate::widgets::enabled(app, id);
+    let label = tl!(label);
+    let atom = ui.id().with(("menu picture", pic, label));
+    let result = ui
+        .add_enabled_ui(enabled, |ui| {
+            egui::Button::new((mark, egui::Atom::custom(atom, vec2(20.0, 18.0)), label)).selected(checked).min_size(vec2(200.0, 0.0)).atom_ui(ui)
+        })
+        .inner;
+    if let Some(rect) = result.rect(atom) {
+        paint_menu_picture(ui, rect, pic, enabled);
+    }
+    let resp = result.response;
+    resp.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Button, enabled, checked, label));
+    if resp.clicked() {
+        crate::widgets::run_from_ribbon(app, id, params);
+        ui.close();
+    }
+}
+
+/// [`mi_icon`] with a picture from the object menus' set (Picture Styles, Border, Rotate, Shadow).
+pub(crate) fn mi_picture(ui: &mut Ui, app: &mut WordApp, label: &str, pic: &str, id: &str, params: Value) {
+    let shortcut = crate::widgets::shortcut_text(app, id);
+    let enabled = crate::widgets::enabled(app, id);
+    let label = tl!(label);
+    let atom = ui.id().with(("menu picture", pic, label));
+    let result = ui
+        .add_enabled_ui(enabled, |ui| {
+            egui::Button::new((egui::Atom::custom(atom, vec2(20.0, 18.0)), label)).shortcut_text(shortcut).min_size(vec2(200.0, 0.0)).atom_ui(ui)
+        })
+        .inner;
+    if let Some(rect) = result.rect(atom) {
+        paint_menu_picture(ui, rect, pic, enabled);
+    }
+    let resp = result.response;
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, enabled, label));
+    if resp.clicked() {
+        crate::widgets::run_from_ribbon(app, id, params);
+        ui.close();
+    }
+}
+
+/// A submenu button inside a menu with a picture before its label (Wrap Text Sides, Text Effects).
+pub(crate) fn submenu_picture<R>(ui: &mut Ui, pic: &str, label: &str, content: impl FnOnce(&mut Ui) -> R) {
+    let label = tl!(label);
+    let atom = ui.id().with(("submenu picture", pic, label));
+    let button =
+        egui::Button::new((egui::Atom::custom(atom, vec2(20.0, 18.0)), label)).right_text(egui::containers::menu::SubMenuButton::RIGHT_ARROW);
+    let (resp, _) = egui::containers::menu::SubMenuButton::from_button(button).ui(ui, content);
+    // The submenu button doesn't hand back its atoms' rects: the picture is its first atom, one
+    // button padding in from the left, centred.
+    let pad = ui.spacing().button_padding.x;
+    let rect = egui::Rect::from_min_size(egui::pos2(resp.rect.left() + pad, resp.rect.center().y - 9.0), vec2(20.0, 18.0));
+    paint_menu_picture(ui, rect, pic, resp.enabled());
+}
+
+/// The picture for a Wrap Text style (its `arrange.wrap` value).
+pub(crate) fn wrap_picture(v: &str) -> &'static str {
+    match v {
+        "inline" => "pm_wrap_inline",
+        "square" => "pm_wrap_square",
+        "tight" => "pm_wrap_tight",
+        "through" => "pm_wrap_through",
+        "topAndBottom" => "pm_wrap_top_bottom",
+        "behindText" => "pm_wrap_behind",
+        _ => "pm_wrap_front",
+    }
+}
+
+/// Multilevel List › Number Style of This Level ›: change the caret's level to 1.1.1, (ก), (1)…
+/// or the whole list's digits, without the Define dialog.
+fn level_style_items(ui: &mut Ui, app: &mut WordApp) {
+    use wordcraft_doc::section::NumFormat;
+    let num = wordcraft_engine::cmd::lists::caret_list(&app.session);
+    let thai = num
+        .and_then(|n| wordcraft_engine::cmd::lists::levels_of(&app.session, n))
+        .and_then(|ls| ls.into_iter().find(|l| matches!(l.format, NumFormat::Decimal | NumFormat::ThaiNumbers)))
+        .is_some_and(|l| l.format == NumFormat::ThaiNumbers);
+    ui.add_enabled_ui(num.is_some(), |ui| {
+        ui.menu_button(tl!("Number Style of This Level"), |ui| {
+            let carry = if thai { "๑.๑.๑ (carry the number above)" } else { "1.1.1 (carry the number above)" };
+            mi(ui, app, carry, "list.levelStyle", json!({"style": "joined"}));
+            mi(ui, app, "(ก) (ข) (ค)", "list.levelStyle", json!({"style": "parenThaiLetters"}));
+            mi(ui, app, if thai { "(๑) (๒) (๓)" } else { "(1) (2) (3)" }, "list.levelStyle", json!({"style": "parenDecimal"}));
+            mi(ui, app, "ก. ข. ค.", "list.levelStyle", json!({"style": "thaiLetterDot"}));
+            mi(ui, app, "ก) ข) ค)", "list.levelStyle", json!({"style": "thaiLetterParen"}));
+            mi(ui, app, if thai { "๑. ๒. ๓." } else { "1. 2. 3." }, "list.levelStyle", json!({"style": "decimalDot"}));
+            ui.separator();
+            let mut on = thai;
+            if ui.checkbox(&mut on, tl!("Thai digits (๑ ๒ ๓) for the whole list")).clicked() {
+                crate::widgets::run_from_ribbon(app, "list.levelStyle", json!({"digits": if on { "thai" } else { "arabic" }}));
+                ui.close();
+            }
+        });
+    });
 }
 
 /// Change List Level › and Define New Bullet… at the foot of the Bullets drop-down (#2786, ported
@@ -1468,6 +2084,41 @@ pub(crate) fn bullet_list_items(ui: &mut Ui, app: &mut WordApp) {
         });
     });
     mi(ui, app, "Define New Bullet…", "ui.dialog", json!({"name": "defineBullet"}));
+}
+
+/// Design › Secrecy and Urgency's menu (the ribbon and the Design pane): the secrecy class and
+/// the urgency class stamped in red on every page, each None or one of the three classes.
+pub(crate) fn official_marks_menu(ui: &mut Ui, app: &mut WordApp) {
+    let now = app.session.doc.settings.official_marks.clone().unwrap_or_default();
+    for (heading, key, classes, current) in [
+        ("Secrecy", "secrecy", wordcraft_doc::OfficialMarks::SECRECY, now.secrecy.as_str()),
+        ("Urgency", "urgency", wordcraft_doc::OfficialMarks::URGENCY, now.urgency.as_str()),
+    ] {
+        ui.label(egui::RichText::new(tl!(heading)).strong());
+        mi_check(ui, app, "None", current.is_empty(), "design.officialMarks", json!({ key: "" }));
+        for c in classes {
+            mi_check(ui, app, c, current == c, "design.officialMarks", json!({ key: c }));
+        }
+        if key == "secrecy" {
+            ui.separator();
+        }
+    }
+}
+
+/// Design › Watermark's menu (the ribbon and the Design pane): the Thai texts first (the secrecy
+/// and urgency classes of official letters), then the English ones, Custom Watermark… and Remove
+/// Watermark. A watermark text is the text itself, never translated.
+pub(crate) fn watermark_menu(ui: &mut Ui, app: &mut WordApp) {
+    for w in wordcraft_engine::cmd::design::THAI_WATERMARKS {
+        mi_text(ui, app, w, "design.watermark", json!({"text": w}));
+    }
+    ui.separator();
+    for w in wordcraft_engine::cmd::design::ENGLISH_WATERMARKS {
+        mi_text(ui, app, w, "design.watermark", json!({"text": w}));
+    }
+    ui.separator();
+    mi(ui, app, "Custom Watermark…", "ui.dialog", json!({"name": "watermark"}));
+    mi(ui, app, "Remove Watermark", "design.watermark", json!({"remove": true}));
 }
 
 /// A menu item whose text is already in the interface language.
@@ -1712,7 +2363,7 @@ pub(crate) fn wrap_text_items(ui: &mut Ui, app: &mut WordApp) {
     let state = selected(&app.session).and_then(|(_, o)| o.frame().map(|(_, _, f)| (f.wrap, moves_with_text(f))));
     let wrap = state.map(|(w, _)| w);
     for (label, w, v) in WRAP_STYLES {
-        mi_check(ui, app, label, wrap == Some(w), "arrange.wrap", json!({"wrap": v}));
+        mi_icon_check(ui, app, label, wrap_picture(v), wrap == Some(w), "arrange.wrap", json!({"wrap": v}));
     }
     ui.separator();
     // An inline object is neither: it's part of the text.
@@ -1766,7 +2417,7 @@ fn home(app: &mut WordApp, ui: &mut Ui) {
                     let warning = app.font_box_warning(&font);
                     (app.previews.font_shown(&font), app.previews.families(), app.previews.font_preview_fn(), warning)
                 });
-                let font_w = if crate::widgets::line(ui).is_some() { 104.0 } else { 150.0 };
+                let font_w = if crate::widgets::line(ui).is_some() { 126.0 } else { 150.0 };
                 if let Some((font, fams, prev, warning)) = font_box
                     && let Some(f) = crate::widgets::font_combo_warned(ui, "font", font_w, &font, &fams, Some(&*prev), warning.as_deref())
                 {
@@ -1786,25 +2437,17 @@ fn home(app: &mut WordApp, ui: &mut Ui) {
                     .unwrap_or_default();
                 let sizes: Vec<String> =
                     wordcraft_engine::cmd::format::SIZES.iter().map(|s| if s.fract() == 0.0 { format!("{s:.0}") } else { s.to_string() }).collect();
-                let size_w = if crate::widgets::line(ui).is_some() { 40.0 } else { 52.0 };
+                let size_w = if crate::widgets::line(ui).is_some() { 58.0 } else { 52.0 };
                 if let Some(v) = combo(ui, "size", size_w, &size, &sizes, None)
                     && let Ok(x) = v.trim().parse::<f64>()
                 {
                     let _ = app.run("format.size", json!({"size": x}));
                 }
                 ui.add_space(3.0);
-                // One-line ribbon (owner, 2026-11-23): the pair in one split button, the other in
-                // its small menu.
-                if crate::widgets::line(ui).is_some() {
-                    split(ui, app, "grow", "Increase Font Size", "format.growFont", json!({}), false, None, |ui, app| {
-                        mi_icon(ui, app, "Increase Font Size", "grow", "format.growFont", json!({}));
-                        mi_icon(ui, app, "Decrease Font Size", "shrink", "format.shrinkFont", json!({}));
-                    });
-                }
-                if crate::widgets::line(ui).is_none() {
-                    small(ui, app, "grow", None, "Increase Font Size", "format.growFont", json!({}), false);
-                    small(ui, app, "shrink", None, "Decrease Font Size", "format.shrinkFont", json!({}), false);
-                }
+                // Two separate buttons on every ribbon (owner, 2026-12-03): the one-line ribbon no
+                // longer folds Decrease into a split button under Increase.
+                small(ui, app, "grow", None, "Increase Font Size", "format.growFont", json!({}), false);
+                small(ui, app, "shrink", None, "Decrease Font Size", "format.shrinkFont", json!({}), false);
                 menu_button(ui, app, "case", None, "Change Case", false, "format.changeCase", |ui, app| {
                     mi(ui, app, "Sentence case.", "format.changeCase", json!({"mode": "sentence"}));
                     mi(ui, app, "lowercase", "format.changeCase", json!({"mode": "lower"}));
@@ -1878,9 +2521,9 @@ fn home(app: &mut WordApp, ui: &mut Ui) {
                     let theme = app.session.doc.settings.theme_colors.clone();
                     crate::wordart_menus::style_gallery(ui, app, "format.textEffects");
                     ui.separator();
-                    ui.menu_button(tl!("Text Fill"), |ui| crate::wordart_menus::fill_menu(ui, app, &theme));
+                    submenu_picture(ui, "pm_fx_fill", "Text Fill", |ui| crate::wordart_menus::fill_menu(ui, app, &theme));
                     let outline = crate::wordart_menus::current_outline(app);
-                    ui.menu_button(tl!("Text Outline"), |ui| crate::wordart_menus::outline_menu(ui, app, &theme, outline));
+                    submenu_picture(ui, "pm_fx_outline", "Text Outline", |ui| crate::wordart_menus::outline_menu(ui, app, &theme, outline));
                     crate::wordart_menus::effects_menu(ui, app, &theme, false);
                     ui.separator();
                     mi(ui, app, "Outline", "format.outline", json!({}));
@@ -1890,29 +2533,20 @@ fn home(app: &mut WordApp, ui: &mut Ui) {
                     mi(ui, app, "Double Strikethrough", "format.doubleStrikethrough", json!({}));
                 });
                 let hl = app.canvas.last_highlight.clone();
-                split(ui, app, "highlight", "Text Highlight Color", "format.highlight", json!({"color": hl}), false, None, |ui, app| {
-                    let grid = wordcraft_doc::props::Highlight::ALL;
-                    egui::Grid::new("hl").spacing(vec2(3.0, 3.0)).show(ui, |ui| {
-                        for (i, h) in grid.iter().enumerate().skip(1) {
-                            let c = h.rgb().unwrap_or(wordcraft_doc::Rgb::WHITE);
-                            let (r, resp) = ui.allocate_exact_size(vec2(18.0, 18.0), Sense::click());
-                            ui.painter().rect_filled(r, 2.0, egui::Color32::from_rgb(c.0, c.1, c.2));
-                            if resp.on_hover_text(h.name()).clicked() {
-                                app.canvas.last_highlight = h.ooxml().to_string();
-                                let _ = app.run("format.highlight", json!({"color": h.ooxml()}));
-                                ui.close();
-                            }
-                            if i % 5 == 0 {
-                                ui.end_row();
-                            }
-                        }
-                    });
-                    mi(ui, app, "No Color", "format.highlight", json!({"color": "none"}));
+                let sw = crate::colors::highlight_shown(&hl);
+                split(ui, app, "highlight", "Text Highlight Color", "format.highlight", json!({"color": hl}), false, sw, |ui, app| {
+                    let now = crate::colors::highlight_now(app);
+                    if let Some(h) = crate::widgets::highlighters(ui, "hl", now) {
+                        app.canvas.last_highlight = h.ooxml().to_string();
+                        let _ = app.run("format.highlight", json!({"color": h.ooxml()}));
+                        ui.close();
+                    }
+                    crate::colors::plain_item(ui, app, "No Color", "format.highlight", json!({"color": "none"}));
                 });
                 let fc = app.canvas.last_font_color.clone();
                 let sw = wordcraft_doc::Rgb::parse(&fc).map(crate::theme::c32);
                 split(ui, app, "fontcolor", "Font Color", "format.color", json!({"color": fc}), false, sw, |ui, app| {
-                    mi(ui, app, "Automatic", "format.color", json!({"color": "auto"}));
+                    crate::colors::plain_item(ui, app, "Automatic", "format.color", json!({"color": "auto"}));
                     let theme = app.session.doc.settings.theme_colors.clone();
                     crate::colors::menu(ui, app, &theme, Target::cmd("format.color").remember(Remember::FontColor));
                 });
@@ -1950,8 +2584,10 @@ fn home(app: &mut WordApp, ui: &mut Ui) {
                 });
                 split(ui, app, "numbering", "Numbering", "para.numbering", json!({}), lists.numbering, None, |ui, app| {
                     for (l, k) in [
-                        ("1. 2. 3.", "numbered"),
+                        // Tab under 1. gives 1.1, then 1.1.1 (Thai official documents).
+                        ("1. 2. 3.", "hierarchical"),
                         ("1) 2) 3)", "numberedParen"),
+                        ("(1) (2) (3)", "parenDecimal"),
                         ("I. II. III.", "outline"),
                         ("A. B. C.", "upperLetter"),
                         ("a) b) c)", "lowerLetter"),
@@ -1962,7 +2598,13 @@ fn home(app: &mut WordApp, ui: &mut Ui) {
                     }
                     ui.separator();
                     // Word's three Thai number formats.
-                    let thai = [("๑. ๒. ๓.", "thaiNumbers"), ("ก. ข. ค.", "thaiLetters"), ("หนึ่ง. สอง. สาม.", "thaiCounting")];
+                    let thai = [
+                        ("๑. ๒. ๓.", "thaiHierarchical"),
+                        ("ก. ข. ค.", "thaiLetters"),
+                        ("(๑) (๒) (๓)", "parenThaiNumbers"),
+                        ("(ก) (ข) (ค)", "parenThaiLetters"),
+                        ("หนึ่ง. สอง. สาม.", "thaiCounting"),
+                    ];
                     for (l, k) in thai {
                         mi(ui, app, l, "para.numbering", json!({"kind": k}));
                     }
@@ -1971,6 +2613,10 @@ fn home(app: &mut WordApp, ui: &mut Ui) {
                     mi(ui, app, "None", "para.numbering", json!({"off": true}));
                 });
                 split(ui, app, "multilevel", "Multilevel List", "para.multilevel", json!({}), lists.multilevel, None, |ui, app| {
+                    ui.label(egui::RichText::new(tl!("Thai official documents")).small().weak());
+                    mi(ui, app, "1. 1.1 1.1.1 (ก) (1)", "para.multilevel", json!({"kind": "hierarchical"}));
+                    mi(ui, app, "๑. ๑.๑ ๑.๑.๑ (ก) (๑)", "para.multilevel", json!({"kind": "thaiHierarchical"}));
+                    ui.separator();
                     mi(ui, app, "1. 1.1. 1.1.1.", "para.multilevel", json!({"kind": "legal"}));
                     mi(ui, app, "I. A. 1. a.", "para.multilevel", json!({"kind": "outline"}));
                     mi(ui, app, "๑. ๑.๑. ๑.๑.๑.", "para.multilevel", json!({"kind": "thaiLegal"}));
@@ -1982,6 +2628,7 @@ fn home(app: &mut WordApp, ui: &mut Ui) {
                     for lv in 0..5u64 {
                         mi(ui, app, &format!("Change to Level {}", lv + 1), "para.listLevel", json!({"level": lv}));
                     }
+                    level_style_items(ui, app);
                 });
                 paragraph_separator(ui);
                 small(ui, app, "outdent", None, "Decrease Indent", "para.outdent", json!({}), false);
@@ -2000,6 +2647,8 @@ fn home(app: &mut WordApp, ui: &mut Ui) {
                 small(ui, app, "justify", None, "Justify", "para.justify", json!({}), align == A::Justify);
                 small(ui, app, "thaiDistribute", None, "Thai Distribution", "para.thaiDistribute", json!({}), align == A::ThaiDistribute);
                 small(ui, app, "thaiDigits", None, "Thai Digits", "format.thaiDigits", json!({}), false);
+                let typing = app.session.prefs.autocorrect.thai_digits;
+                small(ui, app, "typeThaiDigits", None, "Type Thai Digits", "format.typeThaiDigits", json!({}), typing);
                 paragraph_separator(ui);
                 menu_button(ui, app, "lineSpacing", None, "Line and Paragraph Spacing", false, "para.lineSpacing", |ui, app| {
                     for v in [1.0, 1.15, 1.5, 2.0, 2.5, 3.0] {
@@ -2013,7 +2662,7 @@ fn home(app: &mut WordApp, ui: &mut Ui) {
                 paragraph_separator(ui);
                 let swatch = crate::colors::parse(&app.canvas.last_shading).map(|c| egui::Color32::from_rgb(c.0, c.1, c.2));
                 split(ui, app, "shading", "Shading", "para.shading", json!({"color": app.canvas.last_shading.clone()}), false, swatch, |ui, app| {
-                    mi(ui, app, "No Color", "para.shading", json!({"color": null}));
+                    crate::colors::plain_item(ui, app, "No Color", "para.shading", json!({"color": null}));
                     let theme = app.session.doc.settings.theme_colors.clone();
                     crate::colors::menu(ui, app, &theme, Target::cmd("para.shading").remember(Remember::Shading));
                 });
@@ -2034,7 +2683,7 @@ fn home(app: &mut WordApp, ui: &mut Ui) {
         // Two rows: Find, then Replace and Select.
         stack(ui, |ui| {
             crate::widgets::row(ui, |ui| {
-                menu_button(ui, app, "find", None, "Find", false, "edit.find", |ui, app| {
+                split(ui, app, "find", "Find", "edit.find", json!({}), false, None, |ui, app| {
                     // As in Word: Find searches in the Navigation pane; Advanced Find is the dialog (#712).
                     mi_icon(ui, app, "Find", "find", "edit.find", json!({}));
                     mi_icon(ui, app, "Advanced Find…", "replace", "edit.advancedFind", json!({}));
@@ -2161,6 +2810,7 @@ fn insert(app: &mut WordApp, ui: &mut Ui) {
     });
     group(ui, "Links", app, |ui, app| {
         big(ui, app, "link", "Link", "ui.dialog", json!({"name": "link"}), false);
+        big(ui, app, "qrCode", "QR\nCode", "ui.qrCode", json!({}), false);
         stack(ui, |ui| {
             crate::widgets::row(ui, |ui| {
                 small(ui, app, "bookmark", None, "Bookmark", "ui.dialog", json!({"name": "bookmark"}), false);
@@ -2177,10 +2827,13 @@ fn insert(app: &mut WordApp, ui: &mut Ui) {
     group(ui, "Header & Footer", app, hf_menus);
     group(ui, "Text", app, |ui, app| {
         big(ui, app, "textBox", "Text\nBox", "insert.textBox", json!({}), false);
+        // Thai official-document stamps (STAMP.1): the Stamp pane (STAMP.3).
+        let open = app.stamp_pane;
+        crate::widgets::big_toggle(ui, app, "stamp", "Stamp", "ui.stampPane", open);
         stack(ui, |ui| {
             crate::widgets::row(ui, |ui| {
                 menu_button(ui, app, "quickParts", Some("Quick Parts"), "Quick Parts", false, "insert.quickParts", |ui, app| {
-                    let parts: Vec<String> = app.session.building_blocks.keys().cloned().collect();
+                    let parts = wordcraft_engine::cmd::tools::quick_part_names(&app.session);
                     for name in parts {
                         if ui.button(&name).clicked() {
                             let _ = app.run("insert.quickParts", json!({"insert": name}));
@@ -2198,7 +2851,7 @@ fn insert(app: &mut WordApp, ui: &mut Ui) {
             crate::widgets::row(ui, |ui| {
                 small(ui, app, "signature", None, "Signature Line", "insert.signatureLine", json!({}), false);
                 small(ui, app, "dateTime", None, "Date & Time", "insert.dateTime", json!({}), false);
-                small(ui, app, "object", None, "Object", "insert.object", json!({}), false);
+                small(ui, app, "object", None, "Text from File", "insert.object", json!({}), false);
             });
         });
     });
@@ -2283,7 +2936,9 @@ fn draw(app: &mut WordApp, ui: &mut Ui) {
         });
         stack(ui, |ui| {
             let sw = Some(crate::theme::c32(set.color));
-            split(ui, app, "inkColor", "Color", pen_command(tool), json!({}), false, sw, |ui, app| {
+            // The icon applies the colour it shows: to the lassoed ink, else to the pen it picks up.
+            let run = (if lasso_on { "draw.lassoColor" } else { pen_command(tool) }, json!({"color": set.color.hex()}));
+            crate::widgets::split_running(ui, app, "inkColor", "Color", pen_command(tool), run, false, sw, |ui, app| {
                 let theme = app.session.doc.settings.theme_colors.clone();
                 // With ink lasso-selected the colour goes to the selection, else to the pen.
                 let cmd = if lasso_on { "draw.lassoColor" } else { pen_command(tool) };
@@ -2366,7 +3021,7 @@ fn gallery_pen(ui: &mut Ui, app: &mut WordApp, i: usize, pen: wordcraft_engine::
         let _ = app.run(pen_command(pen.kind), json!({"color": pen.color.hex(), "width": pen.width}));
     }
     resp.context_menu(|ui| {
-        if ui.button(tl!("Remove Pen")).clicked() {
+        if menu_icon_button(ui, "delete", tl!("Remove Pen"), "", true, false).clicked() {
             let _ = app.run("draw.removePen", json!({"index": i}));
             ui.close();
         }
@@ -2389,7 +3044,7 @@ pub(crate) fn style_set_box(app: &mut WordApp, ui: &mut Ui) -> (Rect, Rect) {
 
 pub(crate) fn design(app: &mut WordApp, ui: &mut Ui) {
     group(ui, "Themes", app, |ui, app| {
-        menu_button(ui, app, "themes", Some("Themes"), "Themes", true, "design.themes", |ui, app| {
+        menu_button(ui, app, "theme", Some("Themes"), "Themes", true, "design.themes", |ui, app| {
             for (name, ..) in wordcraft_engine::cmd::design::THEMES {
                 mi(ui, app, name, "design.theme", json!({"name": name}));
             }
@@ -2414,17 +3069,7 @@ pub(crate) fn design(app: &mut WordApp, ui: &mut Ui) {
         stack(ui, |ui| {
             crate::widgets::row(ui, |ui| {
                 menu_button(ui, app, "paraSpacing", Some("Paragraph Spacing"), "Paragraph Spacing", false, "design.paragraphSpacing", |ui, app| {
-                    for (l, v) in [
-                        ("Default", "default"),
-                        ("No Paragraph Space", "none"),
-                        ("Compact", "compact"),
-                        ("Tight", "tight"),
-                        ("Open", "open"),
-                        ("Relaxed", "relaxed"),
-                        ("Double", "double"),
-                    ] {
-                        mi_icon(ui, app, l, &format!("paraSpacing_{v}"), "design.paragraphSpacing", json!({"value": v}));
-                    }
+                    paragraph_spacing_items(ui, app);
                 });
                 small(ui, app, "effectsDesign", Some("Effects"), "Effects", "design.effects", json!({}), false);
             });
@@ -2436,15 +3081,13 @@ pub(crate) fn design(app: &mut WordApp, ui: &mut Ui) {
     });
     group(ui, "Page Background", app, |ui, app| {
         menu_button(ui, app, "watermark", Some("Watermark"), "Watermark", true, "design.watermark", |ui, app| {
-            for w in ["DRAFT", "CONFIDENTIAL", "DO NOT COPY", "SAMPLE", "ASAP", "URGENT"] {
-                mi(ui, app, w, "design.watermark", json!({"text": w}));
-            }
-            ui.separator();
-            mi(ui, app, "Custom Watermark…", "ui.dialog", json!({"name": "watermark"}));
-            mi(ui, app, "Remove Watermark", "design.watermark", json!({"remove": true}));
+            watermark_menu(ui, app);
+        });
+        menu_button(ui, app, "protect", Some("Secrecy and\nUrgency"), "Secrecy and Urgency", true, "design.officialMarks", |ui, app| {
+            official_marks_menu(ui, app);
         });
         menu_button(ui, app, "pageColor", Some("Page\nColor"), "Page Color", true, "design.pageColor", |ui, app| {
-            mi(ui, app, "No Color", "design.pageColor", json!({"color": null}));
+            crate::colors::plain_item(ui, app, "No Color", "design.pageColor", json!({"color": null}));
             let theme = app.session.doc.settings.theme_colors.clone();
             crate::colors::menu(ui, app, &theme, Target::cmd("design.pageColor"));
         });
@@ -2517,17 +3160,17 @@ fn layout(app: &mut WordApp, ui: &mut Ui) {
         menu_button(ui, app, "margins", Some("Margins"), "Margins", true, "layout.margins", margins_items);
         menu_button(ui, app, "orientation", Some("Orientation"), "Orientation", true, "layout.orientation", orientation_items);
         menu_button(ui, app, "size", Some("Size"), "Size", true, "layout.size", size_menu);
+        let (label, on) = (crate::rotate_page::label(app), crate::rotate_page::asking(app));
+        if crate::widgets::compact(ui) {
+            // It keeps its name on the one-line ribbon: no picture alone says "only this page".
+            crate::widgets::labeled_button(ui, app, "rotatePage", label, "ui.rotatePage", Some(json!({})), on, false, 0.0);
+        } else {
+            crate::widgets::big_toggle(ui, app, "rotatePage", label, "ui.rotatePage", on);
+        }
         menu_button(ui, app, "columns", Some("Columns"), "Columns", true, "layout.columns", columns_items);
         // Large, as in OnlyOffice: each opens a set of choices.
         menu_button(ui, app, "breaks", Some("Breaks"), "Breaks", true, "layout.break", |ui, app| {
-            ui.label(egui::RichText::new(tl!("Page Breaks")).strong());
-            for (l, k) in [("Page", "page"), ("Column", "column"), ("Text Wrapping", "textWrapping")] {
-                pic_item(ui, app, l, None, &format!("brk_{k}"), "layout.break", json!({"kind": k}));
-            }
-            ui.label(egui::RichText::new(tl!("Section Breaks")).strong());
-            for (l, k) in [("Next Page", "nextPage"), ("Continuous", "continuous"), ("Even Page", "evenPage"), ("Odd Page", "oddPage")] {
-                pic_item(ui, app, l, None, &format!("brk_{k}"), "layout.break", json!({"kind": k}));
-            }
+            break_items(ui, app);
         });
         menu_button(ui, app, "lineNumbers", Some("Line\nNumbers"), "Line Numbers", true, "layout.lineNumbers", |ui, app| {
             for (l, v) in
@@ -2610,11 +3253,11 @@ fn layout(app: &mut WordApp, ui: &mut Ui) {
             crate::widgets::row(ui, |ui| {
                 small(ui, app, "bringForward", None, "Bring Forward", "arrange.bringForward", json!({}), false);
                 small(ui, app, "sendBackward", None, "Send Backward", "arrange.sendBackward", json!({}), false);
-                small(ui, app, "selectionPane", None, "Selection Pane", "arrange.selectionPane", json!({}), false);
+                small(ui, app, "selectionPane", None, "Selection Pane", "ui.selectionPane", json!({}), app.selection_pane);
             });
             ui.add_space(crate::widgets::ROW_GAP);
             crate::widgets::row(ui, |ui| {
-                small(ui, app, "align", None, "Align", "arrange.align", json!({}), false);
+                align_menu(ui, app, None);
                 group_menu(ui, app, None);
                 rotate_menu(ui, app, None);
             });
@@ -2645,17 +3288,17 @@ pub(crate) fn wrap_items(ui: &mut Ui, app: &mut WordApp) {
             ("Behind Text", Wrap::BehindText, "behindText"),
             ("In Front of Text", Wrap::InFrontOfText, "inFrontOfText"),
         ] {
-            mi_check(ui, app, l, wrap == w, "arrange.wrap", json!({"wrap": v}));
+            mi_icon_check(ui, app, l, wrap_picture(v), wrap == w, "arrange.wrap", json!({"wrap": v}));
         }
         ui.separator();
-        ui.menu_button(tl!("Wrap Text Sides"), |ui| {
-            for (l, s, v) in [
-                ("Both Sides", WrapText::BothSides, "bothSides"),
-                ("Left Only", WrapText::Left, "left"),
-                ("Right Only", WrapText::Right, "right"),
-                ("Largest Only", WrapText::Largest, "largest"),
+        submenu_picture(ui, "pm_wrap_sides", "Wrap Text Sides", |ui| {
+            for (l, pic, s, v) in [
+                ("Both Sides", "pm_side_both", WrapText::BothSides, "bothSides"),
+                ("Left Only", "pm_side_left", WrapText::Left, "left"),
+                ("Right Only", "pm_side_right", WrapText::Right, "right"),
+                ("Largest Only", "pm_side_largest", WrapText::Largest, "largest"),
             ] {
-                mi_check(ui, app, l, side == s, "arrange.wrapText", json!({"side": v}));
+                mi_icon_check(ui, app, l, pic, side == s, "arrange.wrapText", json!({"side": v}));
             }
         });
     }
@@ -2667,23 +3310,87 @@ fn rotate_menu(ui: &mut Ui, app: &mut WordApp, label: Option<&str>) {
 
 /// Rotate's menu: quarter turns and flips.
 pub(crate) fn rotate_items(ui: &mut Ui, app: &mut WordApp) {
-    mi(ui, app, "Rotate Right 90°", "arrange.rotate", json!({"direction": "right"}));
-    mi(ui, app, "Rotate Left 90°", "arrange.rotate", json!({"direction": "left"}));
-    mi(ui, app, "Flip Vertical", "arrange.rotate", json!({"direction": "flipVertical"}));
-    mi(ui, app, "Flip Horizontal", "arrange.rotate", json!({"direction": "flipHorizontal"}));
+    mi_picture(ui, app, "Rotate Right 90°", "pm_rotate_right", "arrange.rotate", json!({"direction": "right"}));
+    mi_picture(ui, app, "Rotate Left 90°", "pm_rotate_left", "arrange.rotate", json!({"direction": "left"}));
+    mi_picture(ui, app, "Flip Vertical", "pm_flip_vertical", "arrange.rotate", json!({"direction": "flipVertical"}));
+    mi_picture(ui, app, "Flip Horizontal", "pm_flip_horizontal", "arrange.rotate", json!({"direction": "flipHorizontal"}));
 }
 
-/// Size › Rotation: the selected object's exact angle (a drag of the field is one undo step).
-pub(crate) fn rotation_field(ui: &mut Ui, app: &mut WordApp) {
-    let deg0 = wordcraft_engine::cmd::objects::selected(&app.session).and_then(|(_, o)| o.frame().map(|(_, _, f)| f.spin().deg)).unwrap_or(0.0);
-    ui.label(egui::RichText::new(tl!("Rotation:")).small());
-    let mut deg = deg0;
-    let r = ui.add(crate::numfield::NumField::new(&mut deg).speed(1.0).range(-360.0..=360.0).max_decimals(1).suffix("°"));
-    if r.changed() {
-        if r.dragged() && !r.drag_started() {
-            app.session.join_next_undo();
+/// Arrange › Align: Word's menu (owner, 2026-12-08), shared by the Layout ribbon and the
+/// Picture pane.
+fn align_menu(ui: &mut Ui, app: &mut WordApp, label: Option<&str>) {
+    menu_button(ui, app, "align", label, "Align", false, "arrange.align", align_items);
+}
+
+/// What Align lines objects up with, as Word's menu remembers it: the page or the margins for
+/// one object, and each other for several unless the page or margins were chosen.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct AlignTo {
+    page: bool,
+    not_selected: bool,
+}
+
+impl AlignTo {
+    fn id() -> egui::Id {
+        egui::Id::new("arrange_align_to")
+    }
+    pub(crate) fn get(ctx: &egui::Context) -> Self {
+        ctx.data(|d| d.get_temp::<AlignTo>(Self::id()).unwrap_or_default())
+    }
+    fn set(self, ctx: &egui::Context) {
+        ctx.data_mut(|d| d.insert_temp(Self::id(), self));
+    }
+    /// The `to` of `arrange.align` with `picks` objects picked.
+    pub(crate) fn effective(self, picks: usize) -> &'static str {
+        if picks >= 2 && !self.not_selected {
+            "selected"
+        } else if self.page {
+            "page"
+        } else {
+            "margin"
         }
-        let _ = app.run("arrange.rotation", json!({"degrees": deg}));
+    }
+}
+
+/// A menu item with a check mark that changes a setting, not the document.
+fn check_item(ui: &mut Ui, label: &str, checked: bool, enabled: bool) -> bool {
+    let mark = egui::RichText::new("✓");
+    let mark = if checked { mark } else { mark.color(egui::Color32::TRANSPARENT) };
+    ui.add_enabled(enabled, egui::Button::new((mark, tl!(label))).selected(checked).min_size(vec2(200.0, 0.0))).clicked()
+}
+
+/// Align's menu: left, centre, right; top, middle, bottom; distribute; and what to align to.
+pub(crate) fn align_items(ui: &mut Ui, app: &mut WordApp) {
+    let picks = wordcraft_engine::cmd::objects::picked_objects(&app.session).len().max(1);
+    let mode = AlignTo::get(ui.ctx());
+    let to = mode.effective(picks);
+    for (label, icon, value) in
+        [("Align Left", "align-obj-left", "left"), ("Align Center", "align-obj-center", "center"), ("Align Right", "align-obj-right", "right")]
+    {
+        mi_icon(ui, app, label, icon, "arrange.align", json!({"value": value, "to": to}));
+    }
+    ui.separator();
+    for (label, icon, value) in
+        [("Align Top", "align-obj-top", "top"), ("Align Middle", "align-obj-middle", "middle"), ("Align Bottom", "align-obj-bottom", "bottom")]
+    {
+        mi_icon(ui, app, label, icon, "arrange.align", json!({"value": value, "to": to}));
+    }
+    ui.separator();
+    // Between three or more picked objects, or across the page or margins.
+    let can_distribute = if to == "selected" { picks >= 3 } else { true };
+    ui.add_enabled_ui(can_distribute, |ui| {
+        mi_icon(ui, app, "Distribute Horizontally", "distribute-h", "arrange.distribute", json!({"direction": "horizontal", "to": to}));
+        mi_icon(ui, app, "Distribute Vertically", "distribute-v", "arrange.distribute", json!({"direction": "vertical", "to": to}));
+    });
+    ui.separator();
+    if check_item(ui, "Align to Page", to == "page", true) {
+        AlignTo { page: true, not_selected: true }.set(ui.ctx());
+    }
+    if check_item(ui, "Align to Margin", to == "margin", true) {
+        AlignTo { page: false, not_selected: true }.set(ui.ctx());
+    }
+    if check_item(ui, "Align Selected Objects", to == "selected", picks >= 2) {
+        AlignTo { not_selected: false, ..mode }.set(ui.ctx());
     }
 }
 
@@ -2847,6 +3554,8 @@ fn mailings(app: &mut WordApp, ui: &mut Ui) {
     });
     group(ui, "Finish", app, |ui, app| {
         big(ui, app, "finish", "Finish &\nMerge", "mailings.finish", json!({}), false);
+        // MAILMERGE.1: the merged result replaced the letter; this brings the letter back.
+        big(ui, app, "undo", "Back to\nTemplate", "mailings.backToTemplate", json!({}), false);
     });
 }
 
@@ -2889,7 +3598,10 @@ fn review(app: &mut WordApp, ui: &mut Ui) {
         big(ui, app, "newComment", "New\nComment", "review.newComment", json!({}), false);
         stack(ui, |ui| {
             crate::widgets::row(ui, |ui| {
-                small(ui, app, "deleteComment", Some("Delete"), "Delete Comment", "review.deleteComment", json!({}), false);
+                menu_button(ui, app, "deleteComment", Some("Delete"), "Delete Comment", false, "review.deleteComment", |ui, app| {
+                    mi(ui, app, "Delete", "review.deleteComment", json!({}));
+                    mi(ui, app, "Delete All Comments in Document", "review.deleteComment", json!({"all": true}));
+                });
                 small(ui, app, "prevComment", Some("Previous"), "Previous Comment", "review.previousComment", json!({}), false);
             });
             ui.add_space(crate::widgets::ROW_GAP);
@@ -2989,6 +3701,19 @@ fn developer(app: &mut WordApp, ui: &mut Ui) {
     });
 }
 
+/// The Ruler button's menu (RULER.2): a toggle item with icon for each ruler; both active shows both.
+pub(crate) fn ruler_menu(ui: &mut Ui, app: &mut WordApp) {
+    let v = &app.session.view;
+    let (h, vert) = (v.ruler && v.ruler_horizontal, v.ruler && v.ruler_vertical);
+    for (icon, label, id, on) in
+        [("ruler-horizontal", "Horizontal Ruler", "view.rulerHorizontal", h), ("ruler-vertical", "Vertical Ruler", "view.rulerVertical", vert)]
+    {
+        if menu_icon_button(ui, icon, tl!(label), if on { "✓" } else { "" }, true, on).clicked() {
+            let _ = app.run(id, json!({"value": !on}));
+        }
+    }
+}
+
 fn view(app: &mut WordApp, ui: &mut Ui) {
     let v = app.session.view.clone();
     group(ui, "Views", app, |ui, app| {
@@ -3012,7 +3737,10 @@ fn view(app: &mut WordApp, ui: &mut Ui) {
     group(ui, "Show", app, |ui, app| {
         stack(ui, |ui| {
             crate::widgets::hrow(ui, |ui| {
-                small(ui, app, "ruler", Some("Ruler"), "Ruler", "view.ruler", json!({}), v.ruler);
+                // RULER.2: the button shows or hides the rulers, its arrow picks which.
+                split(ui, app, "ruler", "Ruler", "view.ruler", json!({}), v.ruler, None, |ui, app| {
+                    ruler_menu(ui, app);
+                });
                 small(ui, app, "gridlines", Some("Gridlines"), "Gridlines", "view.gridlines", json!({}), v.gridlines);
             });
             ui.add_space(crate::widgets::ROW_GAP);
@@ -3048,7 +3776,26 @@ fn view(app: &mut WordApp, ui: &mut Ui) {
             });
             crate::widgets::hrow(ui, |ui| {
                 small(ui, app, "onePage", Some("One Page"), "One Page", "view.onePage", json!({}), v.fit == "onePage");
-                small(ui, app, "multiplePages", Some("Multiple Pages"), "Multiple Pages", "view.multiplePages", json!({}), v.multi_page);
+                small(
+                    ui,
+                    app,
+                    "multiplePages",
+                    Some("Multiple Pages"),
+                    "Multiple Pages",
+                    "view.multiplePages",
+                    json!({}),
+                    v.multi_page && !v.book_pages,
+                );
+                small(
+                    ui,
+                    app,
+                    "bookPages",
+                    Some("Facing Pages with Cover"),
+                    "Facing Pages with Cover",
+                    "view.bookPages",
+                    json!({}),
+                    v.multi_page && v.book_pages,
+                );
             });
         });
         big_toggle(ui, app, "pageWidth", "Page\nWidth", "view.pageWidth", v.fit == "pageWidth");
@@ -3131,12 +3878,15 @@ fn outlining(app: &mut WordApp, ui: &mut Ui) {
                 {
                     let _ = app.run("outline.showFormatting", json!({ "value": f }));
                 }
+                // A box's words end where the next box begins, and at the capsule's round end.
+                ui.add_space(8.0);
                 let mut first = o.first_line_only;
                 if crate::widgets::kept_named(ui, "outline.firstLineOnly", 160.0, "Show First Line Only")
                     && ui.checkbox(&mut first, tl!("Show First Line Only")).changed()
                 {
                     let _ = app.run("outline.firstLineOnly", json!({ "value": first }));
                 }
+                ui.add_space(8.0);
             });
         });
     });
@@ -3145,141 +3895,68 @@ fn outlining(app: &mut WordApp, ui: &mut Ui) {
     });
 }
 
-fn help(app: &mut WordApp, ui: &mut Ui) {
-    group(ui, "Help", app, |ui, app| {
-        big(ui, app, "help", "Help", "ui.dialog", json!({"name": "about"}), false);
-        if app.services.latest_release.is_some() {
-            big(ui, app, "checkUpdates", "Check for\nUpdates", "ui.checkForUpdates", json!({}), false);
-        }
-    });
-    group(ui, "Agents", app, |ui, app| {
-        big(ui, app, "macros", "Commands", "ui.dialog", json!({"name": "commands"}), false);
-    });
-}
-
-/// SmartArt Design: the selected graphic's items (Add Shape, Promote, Demote, Text Pane), its
-/// layout (a gallery of previews), its colours and Reset.
-/// A width or height box for a picture, shape or chart: `pt` (points) shown and typed in the unit of
-/// File › Options › Advanced (inches, centimetres…; `5 cm` typed in inches converts), as the table
-/// boxes are. Returns the box and the value in points.
-pub(crate) fn size_box(ui: &mut Ui, pt: f32, min_pt: f32, max_pt: f32) -> (egui::Response, f32) {
-    let unit = crate::options::unit();
-    let k = unit.pt_per_unit();
-    let mut v = pt / k;
-    let r = ui.add(crate::numfield::NumField::new(&mut v).speed(1.0 / k).range(min_pt / k..=max_pt / k).measure(unit).max_decimals(2));
-    (r, v * k)
-}
-
-/// The table style gallery (Table pane): a few tiles with arrows to page through them and "more", which
-/// opens every table style in a panel grouped as Plain, Grid and List tables (the document's own
-/// first), with New, Modify, Delete and Clear below. `current` is the caret table's style id and
-/// `builtin` whether that style is one of ours (`None`: not in a table).
-pub(crate) fn table_style_gallery(
-    ui: &mut Ui,
-    app: &mut WordApp,
-    styles: &[(bool, String, String)],
-    current_id: Option<&str>,
-    builtin: Option<bool>,
-    visible: usize,
-) {
-    let t = Tokens::get(ui.ctx());
-    let tile = vec2(62.0, 52.0);
-    // The panel's tiles are larger, like Word's, so a style's bands and borders read clearly.
+/// The menu of every table style (`(built in, id, name)`) in groups, with Modify, Delete, Clear and
+/// New below: the Table pane's More Styles. `builtin` is whether the caret's table has a built-in
+/// style, `None` without one.
+pub(crate) fn table_style_menu(ui: &mut Ui, app: &mut WordApp, styles: &[(bool, String, String)], current_id: Option<&str>, builtin: Option<bool>) {
+    // Large tiles, so a style's bands and borders read clearly.
     let panel_tile = vec2(92.0, 68.0);
-    let pitch = tile.x + 3.0;
-    let key = egui::Id::new("table_gallery_start");
-    let start = ui.data(|d| d.get_temp::<usize>(key)).unwrap_or(0).min(styles.len().saturating_sub(1));
-    let (area, _) = ui.allocate_exact_size(vec2(visible as f32 * pitch + 22.0, CONTENT_H), Sense::hover());
-    ui.painter().rect(area.shrink(1.0), 4.0, t.input, Stroke::new(1.0, t.border), egui::StrokeKind::Inside);
-    for (k, (_, id, name)) in styles.iter().skip(start).take(visible).enumerate() {
-        let r = Rect::from_min_size(pos2(area.min.x + 3.0 + k as f32 * pitch, area.center().y - tile.y / 2.0), tile);
-        if crate::previews::table_style_tile(ui, app, id, name, r, current_id == Some(id.as_str())).clicked() {
-            let _ = app.run("table.style", json!({"style": id}));
-        }
-    }
-    // Scroll arrows and "more".
-    let ar = Rect::from_min_max(pos2(area.max.x - 17.0, area.min.y + 2.0), pos2(area.max.x - 2.0, area.max.y - 2.0));
-    let thirds = ar.height() / 3.0;
-    let mut more = None;
-    for (i, (icon, delta)) in [("chevronUp", -1i32), ("chevronDown", 1), ("more", 0)].iter().enumerate() {
-        let br = Rect::from_min_size(pos2(ar.min.x, ar.min.y + thirds * i as f32), vec2(ar.width(), thirds));
-        let resp = ui.interact(br, ui.id().with(("table_gal_arrow", i)), Sense::click());
-        if resp.hovered() {
-            ui.painter().rect_filled(br, 2.0, t.hover);
-        }
-        crate::icons::paint(ui.painter(), br.shrink(2.0), icon, t.icon, t.accent);
-        let tip = match delta {
-            0 => "More",
-            d if *d < 0 => "Previous",
-            _ => "Next",
-        };
-        resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, tl!(tip)));
-        if *delta == 0 {
-            more = Some(resp);
-        } else if resp.clicked() {
-            let n = if *delta < 0 { start.saturating_sub(visible) } else { (start + visible).min(styles.len().saturating_sub(1)) };
-            ui.data_mut(|d| d.insert_temp(key, n));
-        }
-    }
-    let Some(more) = more else { return };
     let can_modify = builtin.is_some();
     // Built-in table styles can't be deleted.
     let can_delete = builtin == Some(false);
-    egui::Popup::menu(&more).show(|ui| {
-        let cols = 5usize;
-        let gap = 4.0;
-        ui.set_width(cols as f32 * (panel_tile.x + gap) + 8.0);
-        let group_of = |builtin: bool, id: &str| match (builtin, id) {
-            (false, _) => 0,
-            (true, i) if i.starts_with("GridTable") => 2,
-            (true, i) if i.starts_with("ListTable") => 3,
-            _ => 1,
-        };
-        egui::ScrollArea::vertical().max_height(380.0).auto_shrink([false, true]).id_salt("table_styles_panel").show(ui, |ui| {
-            for (g, title) in [(0, "Custom"), (1, "Plain Tables"), (2, "Grid Tables"), (3, "List Tables")] {
-                let members: Vec<&(bool, String, String)> = styles.iter().filter(|(b, id, _)| group_of(*b, id) == g).collect();
-                if members.is_empty() {
-                    continue;
-                }
-                ui.label(egui::RichText::new(tl!(title)).font(crate::theme::semibold(12.0)));
-                ui.add_space(2.0);
-                for row in members.chunks(cols) {
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing = vec2(gap, gap);
-                        for (_, id, name) in row {
-                            let (r, _) = ui.allocate_exact_size(panel_tile, Sense::hover());
-                            if crate::previews::table_style_tile(ui, app, id, name, r, current_id == Some(id.as_str())).clicked() {
-                                let _ = app.run("table.style", json!({"style": id}));
-                                ui.close();
-                            }
+    let cols = 5usize;
+    let gap = 4.0;
+    ui.set_width(cols as f32 * (panel_tile.x + gap) + 8.0);
+    let group_of = |builtin: bool, id: &str| match (builtin, id) {
+        (false, _) => 0,
+        (true, i) if i.starts_with("GridTable") => 2,
+        (true, i) if i.starts_with("ListTable") => 3,
+        _ => 1,
+    };
+    egui::ScrollArea::vertical().max_height(380.0).auto_shrink([false, true]).id_salt("table_styles_panel").show(ui, |ui| {
+        for (g, title) in [(0, "Custom"), (1, "Plain Tables"), (2, "Grid Tables"), (3, "List Tables")] {
+            let members: Vec<&(bool, String, String)> = styles.iter().filter(|(b, id, _)| group_of(*b, id) == g).collect();
+            if members.is_empty() {
+                continue;
+            }
+            ui.label(egui::RichText::new(tl!(title)).font(crate::theme::semibold(12.0)));
+            ui.add_space(2.0);
+            for row in members.chunks(cols) {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing = vec2(gap, gap);
+                    for (_, id, name) in row {
+                        let (r, _) = ui.allocate_exact_size(panel_tile, Sense::hover());
+                        if crate::previews::table_style_tile(ui, app, id, name, r, current_id == Some(id.as_str())).clicked() {
+                            let _ = app.run("table.style", json!({"style": id}));
+                            ui.close();
                         }
-                    });
-                }
-                ui.add_space(4.0);
+                    }
+                });
             }
-        });
-        ui.separator();
-        if ui.add_enabled(can_modify, egui::Button::new(tl!("Modify Table Style…")).min_size(vec2(200.0, 0.0))).clicked() {
-            let _ = app.run("ui.dialog", json!({"name": "modifyTableStyle"}));
-            ui.close();
-        }
-        if ui.add_enabled(can_delete, egui::Button::new(tl!("Delete Table Style")).min_size(vec2(200.0, 0.0))).clicked() {
-            if let Err(e) = app.run("table.deleteStyle", json!({})) {
-                app.status(e);
-            }
-            ui.close();
-        }
-        if ui.add_enabled(can_modify, egui::Button::new(tl!("Clear")).min_size(vec2(200.0, 0.0))).clicked() {
-            if let Err(e) = app.run("table.style", json!({"style": "TableNormal"})) {
-                app.status(e);
-            }
-            ui.close();
-        }
-        if ui.add(egui::Button::new(tl!("New Table Style…")).min_size(vec2(200.0, 0.0))).clicked() {
-            let _ = app.run("ui.dialog", json!({"name": "newTableStyle"}));
-            ui.close();
+            ui.add_space(4.0);
         }
     });
+    ui.separator();
+    if ui.add_enabled(can_modify, egui::Button::new(tl!("Modify Table Style…")).min_size(vec2(200.0, 0.0))).clicked() {
+        let _ = app.run("ui.dialog", json!({"name": "modifyTableStyle"}));
+        ui.close();
+    }
+    if ui.add_enabled(can_delete, egui::Button::new(tl!("Delete Table Style")).min_size(vec2(200.0, 0.0))).clicked() {
+        if let Err(e) = app.run("table.deleteStyle", json!({})) {
+            app.status(e);
+        }
+        ui.close();
+    }
+    if ui.add_enabled(can_modify, egui::Button::new(tl!("Clear")).min_size(vec2(200.0, 0.0))).clicked() {
+        if let Err(e) = app.run("table.style", json!({"style": "TableNormal"})) {
+            app.status(e);
+        }
+        ui.close();
+    }
+    if ui.add(egui::Button::new(tl!("New Table Style…")).min_size(vec2(200.0, 0.0))).clicked() {
+        let _ = app.run("ui.dialog", json!({"name": "newTableStyle"}));
+        ui.close();
+    }
 }
 
 /// Table pane › Cell Size: the caret cell's row height and column width, in inches. They show
@@ -3442,8 +4119,9 @@ mod tests {
         }
         h.get_by_label("Account").click();
         h.run_steps(4);
+        // Off macOS the item carries its shortcut: "Search commands and help (Alt+Q)".
         for item in ["Search commands and help", "Editing — edit the document directly"] {
-            assert!(h.query_by_label(item).is_some(), "the user menu has {item}");
+            assert!(h.query_by_label_contains(item).is_some(), "the user menu has {item}");
         }
         assert!(h.query_by_label("Comments").is_none(), "Comments moved to the file name's menu (owner, 2026-11-23)");
         h.key_press(egui::Key::Escape);
@@ -3478,23 +4156,23 @@ mod tests {
             app,
         );
         h.run_steps(6);
-        open_more(&mut h, "More");
+        open_more(&mut h, "Customize the line");
         let tile = |label: &str| lowest(&h, label);
         let (ruler, gridlines, boundaries) = (tile("Ruler"), tile("Gridlines"), tile("Text Boundaries"));
         assert!(ruler.min.y > 100.0, "in the tray, under the line: {ruler:?}");
         assert!((gridlines.center().y - ruler.center().y).abs() < 1.0 || gridlines.min.y > ruler.max.y, "Show's buttons together");
         assert!(boundaries.min.y >= ruler.min.y - 0.5);
-        assert!(h.state().session.view.text_boundaries, "on by default");
+        assert!(!h.state().session.view.text_boundaries, "off by default");
         h.key_press(egui::Key::Escape);
         h.run_steps(3);
         let at = highest(&h, "Text Boundaries").center();
         click_at(&mut h, at);
         h.run_steps(3);
-        assert!(!h.state().session.view.text_boundaries, "the line's button turns it off");
+        assert!(h.state().session.view.text_boundaries, "the line's button turns it on");
         let at = highest(&h, "Text Boundaries").center();
         click_at(&mut h, at);
         h.run_steps(3);
-        assert!(h.state().session.view.text_boundaries, "and on again");
+        assert!(!h.state().session.view.text_boundaries, "and off again");
     }
 
     /// Table Styles (the gallery in the right panel's Table pane): "More" opens a panel of every style in groups, with New,
@@ -3514,8 +4192,8 @@ mod tests {
             app,
         );
         h.run_steps(4);
-        // The gallery's More, in the right panel's Table pane (the line's More is above it).
-        let at = lowest(&h, "More").center();
+        // The gallery's More Styles, in the right panel's Table pane.
+        let at = lowest(&h, "More Styles").center();
         click_at(&mut h, at);
         h.run_steps(4);
         for group in ["Plain Tables", "Grid Tables", "List Tables"] {
@@ -3559,7 +4237,7 @@ mod tests {
             app,
         );
         h.run_steps(6);
-        open_more(&mut h, "เพิ่มเติม");
+        open_more(&mut h, "ปรับแต่งแถบคำสั่ง");
         let rect = |label: &str| lowest(&h, label);
         let (ruler, grid, boundaries, white) = (rect("ไม้บรรทัด"), rect("เส้นตาราง"), rect("ขอบเขตข้อความ"), rect("ซ่อนพื้นที่ว่าง"));
         for r in [grid, boundaries, white] {
@@ -3582,9 +4260,11 @@ mod tests {
             app,
         );
         h.run_steps(6);
-        let justify = highest(&h, "Justify");
+        // HOMEDEFAULT (owner, 2026-12-07): Justify starts in the tray, so Thai Distribution
+        // follows Align Right on the line.
+        let right = highest(&h, "Align Right");
         let thai = highest(&h, "Thai Distribution");
-        assert!(thai.min.x > justify.max.x - 1.0 && (thai.center().y - justify.center().y).abs() < 1.0, "{justify:?} {thai:?}");
+        assert!(thai.min.x > right.max.x - 1.0 && (thai.center().y - right.center().y).abs() < 1.0, "{right:?} {thai:?}");
         click_at(&mut h, thai.center());
         h.run_steps(4);
         let align = h.state().session.doc.para_at(&wordcraft_doc::Pos::body(0, 0)).and_then(|p| p.props.align);
@@ -3626,7 +4306,7 @@ mod tests {
     fn a_tile_dragged_onto_the_line_goes_where_it_is_dropped() {
         let mut h = line_window();
         assert!(h.state().ui.ribbon_line.is_empty(), "the tab's own line to start with");
-        open_more(&mut h, "More");
+        open_more(&mut h, "Customize the line");
         let cut = lowest(&h, "Cut");
         assert!(cut.min.y > 100.0, "Cut is in the tray: {cut:?}");
         let (bold, italic) = (highest(&h, "Bold"), highest(&h, "Italic"));
@@ -3636,7 +4316,8 @@ mod tests {
         let at = |k: &str| order.iter().position(|x| x == k);
         assert_eq!(at("edit.cut"), at("format.bold").map(|i| i + 1), "between Bold and Italic: {order:?}");
         let on_line = highest(&h, "Cut");
-        assert!(on_line.min.y < 100.0 && on_line.min.x > bold.min.x, "on the line now: {on_line:?}");
+        let bold_after = highest(&h, "Bold");
+        assert!(on_line.min.y < 100.0 && on_line.min.x > bold_after.min.x, "on the line now: {on_line:?} (bold: {bold_after:?})");
         assert!(!h.state().ui.ribbon_line.contains_key("Insert"), "the other tabs keep theirs");
     }
 
@@ -3649,7 +4330,7 @@ mod tests {
         let bold = highest(&h, "Bold");
         drag(&mut h, bold.center(), bold.center() + vec2(0.0, 400.0));
         assert!(h.state().ui.ribbon_line.is_empty(), "the tray is closed: the line stays as it is");
-        open_more(&mut h, "More");
+        open_more(&mut h, "Customize the line");
         let bold = highest(&h, "Bold");
         drag(&mut h, bold.center(), bold.center() + vec2(0.0, 400.0));
         let order = h.state().ui.ribbon_line.get("Home").cloned().unwrap_or_default();
@@ -3661,19 +4342,27 @@ mod tests {
         assert!(highest(&h, "Bold").min.y < 100.0, "back on the line");
     }
 
-    /// A tile's + adds its button at the line's end and − takes it off (also from the keyboard), and
-    /// the arrangement is kept with the other settings.
+    /// A tile's − takes its button off the line and + puts it back at the line's end (also from
+    /// the keyboard), and the arrangement is kept with the other settings.
     #[test]
     fn the_tile_menu_arranges_the_line_and_it_is_kept() {
         use egui_kittest::kittest::Queryable;
         let mut h = line_window();
-        open_more(&mut h, "More");
-        let cut = lowest(&h, "Cut");
-        assert!(cut.min.y > 100.0);
-        // The tile's + adds it at the line's end.
-        let add =
-            h.get_all_by_label("Add to the line").map(|n| n.rect()).find(|r| (r.center().y - cut.center().y).abs() < 12.0 && r.min.x > cut.min.x);
-        click_at(&mut h, add.expect("Cut's tile has +").center());
+        open_more(&mut h, "Customize the line");
+        let tile_button = |h: &egui_kittest::Harness<WordApp>, label: &str| {
+            let cut = lowest(h, "Cut");
+            assert!(cut.min.y > 100.0, "Cut's tile is in the tray: {cut:?}");
+            h.get_all_by_label(label).map(|n| n.rect()).find(|r| (r.center().y - cut.center().y).abs() < 12.0 && r.min.x > cut.min.x)
+        };
+        // Cut is on the line to start with: its tile has −, which hides it.
+        let remove = tile_button(&h, "Remove from the line").expect("Cut's tile has −");
+        click_at(&mut h, remove.center());
+        h.run_steps(3);
+        let order = h.state().ui.ribbon_line.get("Home").cloned().unwrap();
+        assert!(!order.iter().any(|k| k == "edit.cut"), "Cut is hidden: {order:?}");
+        // + puts it back, at the line's end.
+        let add = tile_button(&h, "Add to the line").expect("Cut's tile has + now");
+        click_at(&mut h, add.center());
         h.run_steps(3);
         let order = h.state().ui.ribbon_line.get("Home").cloned().unwrap();
         assert_eq!(order.last().map(String::as_str), Some("edit.cut"), "added at the end: {order:?}");
@@ -3681,6 +4370,56 @@ mod tests {
         let mut b = WordApp::new(Session::new(wordcraft_doc::Document::new()), crate::Services::default());
         b.apply_prefs(serde_json::from_str(&saved).unwrap());
         assert_eq!(b.ui.ribbon_line.get("Home"), Some(&order), "kept between runs");
+    }
+
+    /// RIBBON.2 (owner, 2026-12-06): the most used buttons first, Paste starting Home's line.
+    /// HOMEDEFAULT (owner, 2026-12-07): Home's line is the owner's list; the tab's other buttons
+    /// (Strikethrough, Justify, Sort…) start in More's tray.
+    #[test]
+    fn every_button_is_on_the_line_most_used_first() {
+        use egui_kittest::kittest::Queryable;
+        let h = line_window();
+        let paste = highest(&h, "Paste");
+        for gone in ["Strikethrough", "Justify", "Sort", "Change Case", "Editor", "Shading", "Text Effects and Typography"] {
+            assert!(h.query_all_by_label(gone).all(|n| n.rect().min.y > 100.0), "{gone} is off the line");
+        }
+        for kept in ["Cut", "Find", "Replace", "Multilevel List", "Show/Hide ¶"] {
+            assert!(highest(&h, kept).min.y < 100.0, "{kept} is on the line");
+        }
+        assert!(paste.min.x < highest(&h, "Bold").min.x, "Paste before Bold");
+        assert!(!h.state().ui.ribbon_tabs_centered, "the tabs and the line start at the left");
+    }
+
+    /// Regression test: the floating translucent ribbon overlay must not block the left/right
+    /// side panel toggles, clicks inside either side panel, or clicks on the document canvas.
+    #[test]
+    fn floating_ribbon_overlay_does_not_block_side_panels() {
+        use egui_kittest::kittest::Queryable;
+        for style in [crate::theme::RibbonStyle::NavyBubbles, crate::theme::RibbonStyle::FullGlass, crate::theme::RibbonStyle::ClassicGlass] {
+            let mut h = line_window();
+            h.state_mut().ui.ribbon_style = style;
+            h.run_steps(4);
+            let ctx = h.ctx.clone();
+            // The side panel floats on a layer of its own: a press there is the panel's.
+            assert_eq!(ctx.layer_id_at(pos2(1300.0, 300.0)).map(|l| l.id), Some(egui::Id::new("right_dock")), "style {style:?}");
+            for p in [pos2(40.0, 300.0), pos2(600.0, 300.0)] {
+                let layer = ctx.layer_id_at(p);
+                assert!(
+                    layer.is_none_or(|l| l.order == egui::Order::Background),
+                    "style {style:?}: point {p:?} was covered by overlay layer {layer:?}"
+                );
+            }
+            // Clicking the left Navigation panel toggle opens it, and clicking inside it works.
+            h.get_by_label("Show Navigation Panel").click();
+            h.run_steps(4);
+            h.get_by_label("Headings").click();
+            h.run_steps(4);
+            assert_eq!(h.state().ui.nav_tab, "headings", "style {style:?}: clicked inside left panel");
+            // Clicking inside the right side panel works.
+            h.get_by_label("Paragraph").click();
+            h.run_steps(4);
+            assert!(h.get_by_label("Paragraph").rect().min.x > 1000.0, "style {style:?}: right panel clickable");
+        }
     }
 
     /// The Outlining tab fits the one-line ribbon: each control is drawn once on the line (the
@@ -3697,7 +4436,7 @@ mod tests {
         for label in ["Show Text Formatting", "Show First Line Only", "Promote", "Move Up"] {
             assert_eq!(on_line(&h, label), 1, "{label} once on the line");
         }
-        open_more(&mut h, "More");
+        open_more(&mut h, "Customize the line");
         let tray = |h: &egui_kittest::Harness<WordApp>, label: &str| h.get_all_by_label(label).filter(|n| n.rect().min.y > 100.0).count();
         assert_eq!(tray(&h, "Show First Line Only"), 1, "its tile shows the check box's own name only");
         assert_eq!(tray(&h, "Promote"), 2, "a button's tile: the button, then its name");
@@ -3712,7 +4451,7 @@ mod tests {
         let mut h = line_window();
         h.state_mut().ui.tab = "Review".into();
         h.run_steps(6);
-        open_more(&mut h, "More");
+        open_more(&mut h, "Customize the line");
         h.run_steps(8);
         let reset = h.get_by_label("Reset").rect();
         let ink = lowest(&h, "Hide Ink");
@@ -3949,7 +4688,9 @@ mod tests {
     fn picture_size_boxes_show_the_options_unit() {
         use egui_kittest::kittest::Queryable;
         let mut app = WordApp::new(Session::new(wordcraft_doc::Document::new()), crate::Services::default());
-        app.session.run("insert.picture", &json!({"data": png_data()})).unwrap();
+        // Inserted as a person would (`WordApp::run` selects it): the Picture pane shows only
+        // while the picture itself is selected, not for a caret beside it.
+        app.run("insert.picture", json!({"data": png_data()})).unwrap();
         app.session.prefs.units = Some(wordcraft_geom::Unit::Centimeters);
         crate::options::sync(&app);
         app.run("ui.tab", json!({"tab": "Picture Format"})).unwrap();
@@ -3962,6 +4703,8 @@ mod tests {
             app,
         );
         h.run_steps(4);
+        h.get_by_label(tl!("Size and Arrange")).click();
+        h.run_steps(3);
         let values: Vec<String> = h.get_all_by_role(egui::accesskit::Role::TextInput).filter_map(|n| n.value()).collect();
         assert!(values.iter().any(|v| v.ends_with("cm")), "a size box in cm: {values:?}");
         assert!(!values.iter().any(|v| v.ends_with("pt")), "no size box in points: {values:?}");
@@ -4118,7 +4861,7 @@ mod tests {
         assert_eq!(crate::panes::right_active(&h.ctx), Some("headerFooter"));
         // Everything inside the shared width: a row too wide pushes the pane past the window's
         // edge and under the page, where clicks don't reach it.
-        let dock = egui::PanelState::load(&h.ctx, egui::Id::new("right_dock")).map(|p| p.outer_rect).unwrap();
+        let dock = crate::panes::pane_rect(&h.ctx, "right_dock").unwrap();
         assert!(dock.right() <= 1440.5, "the pane stays in the window: {dock:?}");
         for label in
             ["Go to Header", "Go to Footer", "Previous Section", "Next Section", "Link to Previous", "Different First Page", "Header from Top"]
@@ -4127,19 +4870,21 @@ mod tests {
             assert!(r.left() >= dock.left() && r.right() <= dock.right() + 0.5, "{label} at {r:?} is outside the pane {dock:?}");
         }
         // Even grids (owner, 2026-11-22): the three menus, Insert's three tiles, Navigation's two
-        // columns, and Position's two boxes each share one width and one row.
+        // columns each share one width and one row.
         for row in [
             &["Header", "Footer", "Page Number"][..],
             &["Date & Time", "Field", "Picture from File"],
             &["Go to Header", "Go to Footer"],
             &["Previous Section", "Next Section"],
-            &["Header from Top", "Footer from Bottom"],
         ] {
             let r: Vec<egui::Rect> = row.iter().map(|l| h.get_by_label(l).rect()).collect();
             for x in &r {
                 assert!((x.width() - r[0].width()).abs() < 0.5 && (x.top() - r[0].top()).abs() < 0.5, "{row:?} are one even row");
             }
         }
+        // Position's two boxes are a row each, one width (side panels round 4).
+        let (a, b) = (h.get_by_label("Header from Top").rect(), h.get_by_label("Footer from Bottom").rect());
+        assert!((a.left() - b.left()).abs() < 0.5 && (a.width() - b.width()).abs() < 0.5 && a.bottom() < b.top(), "Position's boxes line up");
         let (a, b) = (h.get_by_label("Go to Header").rect(), h.get_by_label("Previous Section").rect());
         assert!((a.left() - b.left()).abs() < 0.5 && (a.width() - b.width()).abs() < 0.5, "Navigation's columns line up");
         // A click on an option reaches it.

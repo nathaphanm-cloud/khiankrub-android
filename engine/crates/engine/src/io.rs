@@ -307,6 +307,76 @@ fn open_by_content(
     Ok((doc, encrypted))
 }
 
+/// Deepest nesting of arrays and objects allowed in native JSON / recovery snapshots.
+pub(crate) const NATIVE_MAX_DEPTH: usize = 192;
+
+#[derive(Default)]
+struct JsonDepth {
+    depth: usize,
+    deepest: usize,
+    in_str: bool,
+    escaped: bool,
+}
+
+impl JsonDepth {
+    fn feed(&mut self, bytes: &[u8]) {
+        for &b in bytes {
+            if self.in_str {
+                match b {
+                    _ if self.escaped => self.escaped = false,
+                    b'\\' => self.escaped = true,
+                    b'"' => self.in_str = false,
+                    _ => {}
+                }
+                continue;
+            }
+            match b {
+                b'"' => self.in_str = true,
+                b'[' | b'{' => {
+                    self.depth += 1;
+                    self.deepest = self.deepest.max(self.depth);
+                }
+                b']' | b'}' => self.depth = self.depth.saturating_sub(1),
+                _ => {}
+            }
+        }
+    }
+}
+
+/// Read JSON from `file` (at most `max_bytes` bytes) nested at most `max_depth` levels deep.
+pub(crate) fn read_json_file_bounded<T: serde::de::DeserializeOwned>(
+    file: &mut std::fs::File,
+    max_bytes: u64,
+    max_depth: usize,
+) -> Result<T, String> {
+    use std::io::{BufReader, Read, Seek};
+    let mut scan = JsonDepth::default();
+    let mut total = 0u64;
+    let mut buf = [0u8; 64 * 1024];
+    {
+        let mut limited = file.by_ref().take(max_bytes + 1);
+        loop {
+            let n = limited.read(&mut buf).map_err(|e| e.to_string())?;
+            if n == 0 {
+                break;
+            }
+            total += n as u64;
+            if total > max_bytes {
+                return Err(format!("file exceeds {max_bytes} bytes"));
+            }
+            scan.feed(&buf[..n]);
+        }
+    }
+    if scan.deepest > max_depth {
+        return Err(format!("nested more than {max_depth} levels deep"));
+    }
+    file.rewind().map_err(|e| e.to_string())?;
+    let mut de = serde_json::Deserializer::from_reader(BufReader::new(file.take(max_bytes + 1)));
+    let value = T::deserialize(&mut de).map_err(|e| e.to_string())?;
+    de.end().map_err(|e| e.to_string())?;
+    Ok(value)
+}
+
 /// Serialise a document; `name` gives the format by extension.
 pub fn save_bytes(name: &str, doc: &Document) -> Result<Vec<u8>, String> {
     save_bytes_opts(name, doc, &ExportOptions::default())
@@ -628,6 +698,47 @@ fn only_case_differs(source: &std::path::Path, destination: &std::path::Path) ->
     std::fs::read_dir(dir).is_ok_and(|entries| entries.filter_map(Result::ok).all(|entry| entry.file_name() != to))
 }
 
+/// How a file looks on disk without reading it: its size and last-modified time. Another
+/// program's write changes one or both, so a document compares the stamp it took when it read or
+/// saved the file with the file's stamp now before AutoSave writes over it (WordCraft #7069). A
+/// writer that keeps both goes unseen: the check reads no content.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FileStamp {
+    len: u64,
+    modified: Option<std::time::SystemTime>,
+}
+
+impl FileStamp {
+    #[cfg(not(target_arch = "wasm32"))]
+    fn of(meta: &std::fs::Metadata) -> FileStamp {
+        FileStamp { len: meta.len(), modified: meta.modified().ok() }
+    }
+}
+
+/// The [`FileStamp`] of the file at `path`, `None` when there is none (or it can't be looked at).
+#[cfg(not(target_arch = "wasm32"))]
+pub fn file_stamp(path: &std::path::Path) -> Option<FileStamp> {
+    std::fs::metadata(path).ok().filter(std::fs::Metadata::is_file).map(|meta| FileStamp::of(&meta))
+}
+
+#[cfg(target_arch = "wasm32")]
+pub fn file_stamp(_path: &std::path::Path) -> Option<FileStamp> {
+    None
+}
+
+const CHANGED_ON_DISK: &str = "was changed or removed by another program after it was opened or saved here";
+
+/// Whether a failed save's message is [`changed_on_disk`]'s, for the app to say it in its language.
+pub fn is_changed_on_disk(error: &str) -> bool {
+    error.contains(CHANGED_ON_DISK)
+}
+
+/// Why a conditional save of the file at `path` wrote nothing.
+pub(crate) fn changed_on_disk(path: &std::path::Path) -> String {
+    let name = path.file_name().map_or_else(|| path.to_string_lossy(), |n| n.to_string_lossy());
+    format!("{name} {CHANGED_ON_DISK}")
+}
+
 /// Write `bytes` to the file at `path`, inside the automation write root when there is one.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn write_file(path: &str, bytes: &[u8]) -> Result<(), String> {
@@ -658,9 +769,46 @@ pub fn save_path(path: &std::path::Path, doc: &Document) -> Result<(), String> {
 /// [`save_path`], encrypted with `password` as [`save_bytes_with`] does.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn save_path_with(path: &std::path::Path, doc: &Document, password: Option<&str>, opts: &ExportOptions) -> Result<(), String> {
+    save_path_checked(path, doc, password, opts, None).map(|_| ())
+}
+
+/// [`save_path_with`], returning the written file's stamp. With `unchanged`, only while the file
+/// at `path` still has that stamp, checked once the new bytes are ready, just before they replace
+/// it (AutoSave): otherwise nothing is written.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn save_path_checked(
+    path: &std::path::Path,
+    doc: &Document,
+    password: Option<&str>,
+    opts: &ExportOptions,
+    unchanged: Option<FileStamp>,
+) -> Result<FileStamp, String> {
     crate::file_access::check_write(&path.to_string_lossy())?;
     let bytes = save_bytes_with(&path.to_string_lossy(), doc, password, opts)?;
-    safe_save::write(path, &bytes).map_err(|e| format!("{}: {e}", path.display()))
+    let mut changed = false;
+    let written = safe_save::write_checked(path, &bytes, || match unchanged {
+        Some(stamp) if file_stamp(path) != Some(stamp) => {
+            changed = true;
+            Err(std::io::Error::other("changed on disk"))
+        }
+        _ => Ok(()),
+    });
+    match written {
+        Ok(meta) => Ok(FileStamp::of(&meta)),
+        Err(_) if changed => Err(changed_on_disk(path)),
+        Err(e) => Err(format!("{}: {e}", path.display())),
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+pub fn save_path_checked(
+    path: &std::path::Path,
+    _doc: &Document,
+    _password: Option<&str>,
+    _opts: &ExportOptions,
+    _unchanged: Option<FileStamp>,
+) -> Result<FileStamp, String> {
+    Err(format!("{}: files are saved through the browser on the web", path.display()))
 }
 
 #[cfg(target_arch = "wasm32")]

@@ -143,9 +143,9 @@ pub fn specs() -> Vec<CommandSpec> {
         CommandSpec::new("para.heading2", "Heading 2", "Home › Styles", |s, _| apply_style(s, &json!({"style": "Heading2"}))).key("Mod+Alt+2"),
         CommandSpec::new("para.heading3", "Heading 3", "Home › Styles", |s, _| apply_style(s, &json!({"style": "Heading3"}))).key("Mod+Alt+3"),
         CommandSpec::new("para.bullets", "Bullets", "Home › Paragraph", |s, v| list(s, v, ListKind::Bullet)).params(r#"{"kind"?: "bullet" | single char, "off"?: bool}"#).key("Mod+Shift+L"),
-        CommandSpec::new("para.numbering", "Numbering", "Home › Paragraph", |s, v| list(s, v, ListKind::Numbered))
-            .params(r#"{"kind"?: "numbered|numberedParen|upperLetter|lowerLetter|lowerLetterDot|lowerRoman|outline|thaiNumbers|thaiLetters|thaiCounting", "off"?: bool}"#),
-        CommandSpec::new("para.multilevel", "Multilevel List", "Home › Paragraph", |s, v| list(s, v, ListKind::Legal)).params(r#"{"kind"?: "legal|outline|thaiLegal|thaiOutline"}"#),
+        CommandSpec::new("para.numbering", "Numbering", "Home › Paragraph", |s, v| list(s, v, ListKind::Hierarchical))
+            .params(r#"{"kind"?: "hierarchical (1. 1.1 1.1.1, the default)|thaiHierarchical (๑. ๑.๑)|parenDecimal|parenThaiNumbers|parenThaiLetters|numbered|numberedParen|upperLetter|lowerLetter|lowerLetterDot|lowerRoman|outline|thaiNumbers|thaiLetters|thaiCounting", "off"?: bool}"#),
+        CommandSpec::new("para.multilevel", "Multilevel List", "Home › Paragraph", |s, v| list(s, v, ListKind::Legal)).params(r#"{"kind"?: "legal|outline|thaiLegal|thaiOutline|hierarchical|thaiHierarchical"}"#),
         CommandSpec::new("para.listLevel", "Change List Level", "Home › Paragraph › Bullets", |s, v| {
             let lvl = p::u64(v, "level").unwrap_or(0).min(8) as u8;
             fmt(s, &|p| {
@@ -190,7 +190,7 @@ pub fn specs() -> Vec<CommandSpec> {
             r#"{"kinsoku"?: bool (East Asian line-breaking rules), "wordWrap"?: bool (false: Latin words may break at any character), "overflowPunct"?: bool (hanging punctuation), "topLinePunct"?: bool (compress punctuation at the start of a line), "autoSpaceDE"?: bool (space between Asian and Latin text), "autoSpaceDN"?: bool (space between Asian text and numbers)} — flags left out stay as they are; returns the flags at the caret"#,
         ),
         CommandSpec::new("para.tabs", "Tabs", "Home › Paragraph › Paragraph", tabs).params(
-            r#"{"tabs"?: [TabStop] (replace the direct stops), "set"?: [TabStop], "clear"?: [pt], "clearAll"?: bool, "default"?: pt} where TabStop = {"pos": pt, "align"?: "left|center|right|decimal|bar", "leader"?: "none|dot|hyphen|underscore|middleDot"}"#,
+            r#"{"tabs"?: [TabStop] (replace the direct stops), "set"?: [TabStop], "clear"?: [pt], "clearAll"?: bool, "default"?: pt} where TabStop = {"pos": pt, "align"?: "left|center|right|decimal|bar|rightMargin" (rightMargin: right aligned on the column's right edge, following margin changes; its pos is ignored), "leader"?: "none|dot|hyphen|underscore|middleDot|middleLine" (middleLine: a solid line through the middle of the text; saved to .docx as hyphen for Word)}"#,
         ),
         CommandSpec::new("para.outlineLevel", "Outline Level", "Home › Paragraph › Paragraph", |s, v| {
             let l = p::u64(v, "level").map(|x| x.min(9) as u8);
@@ -206,7 +206,7 @@ pub fn specs() -> Vec<CommandSpec> {
         .pure(),
         CommandSpec::new("styles.create", "Create a Style", "Home › Styles", create_style).params(r#"{"name": string, "basedOn"?: string, "fromSelection"?: bool}"#),
         CommandSpec::new("styles.modify", "Modify Style", "Home › Styles", modify_style)
-            .params(r#"{"style": string, "chr"?: CharProps, "para"?: ParaProps, "name"?: string, "next"?: string, "basedOn"?: style | null, "resetFormatting"?: bool, "list"?: {"num": list id} | {"kind": "legal|outline|thaiLegal|thaiOutline"} (a new one) | null (none), "listLevel"?: 0-8, "clear"?: ["shading"|"borders"]}"#),
+            .params(r#"{"style": string, "chr"?: CharProps, "para"?: ParaProps, "name"?: string, "next"?: string, "basedOn"?: style | null, "resetFormatting"?: bool, "list"?: {"num": list id} | {"kind": "legal|outline|thaiLegal|thaiOutline|hierarchical|thaiHierarchical"} (a new one) | null (none), "listLevel"?: 0-8, "clear"?: ["shading"|"borders"]}"#),
         CommandSpec::new("styles.updateToMatch", "Update Style to Match Selection", "Home › Styles", update_to_match).params(r#"{"style"?: string}"#),
         CommandSpec::new("styles.delete", "Delete Style", "Home › Styles", delete_style).params(r#"{"style": string (name or id; custom styles only)}"#),
         CommandSpec::new("styles.manage", "Manage Styles", "Home › Styles", |s, v| {
@@ -276,6 +276,16 @@ pub fn fmt(s: &mut Session, f: &dyn Fn(&mut ParaProps)) -> CmdResult {
     sel_result(s)
 }
 
+/// The shading of the selected paragraphs; `None` when they have none or differ.
+pub fn shading(s: &Session) -> Option<Rgb> {
+    let mut all = super::selected_paths(s).into_iter().filter_map(|path| {
+        let para = s.doc.para_at(&Pos { story: s.sel.focus.story, path, off: 0 })?;
+        Some(s.doc.styles.resolve_para(&para.props).shading)
+    });
+    let first = all.next()?;
+    all.all(|c| c == first).then_some(first)?
+}
+
 /// `a` is the alignment as seen on the page (the buttons): in a right-to-left paragraph
 /// Align Left is its end edge.
 fn align(s: &mut Session, a: Align) -> CmdResult {
@@ -288,6 +298,12 @@ fn align(s: &mut Session, a: Align) -> CmdResult {
         let rtl = p.bidi.unwrap_or(focus_rtl);
         p.align = Some(target.map_or(Align::Left, |a| a.visual(rtl)));
     })
+}
+
+/// Set the alignment as seen on the page in every selected paragraph, in its own direction.
+pub(super) fn set_align(s: &mut Session, a: Align) -> CmdResult {
+    let focus_rtl = cur(s).bidi;
+    fmt(s, &|p| p.align = Some(a.visual(p.bidi.unwrap_or(focus_rtl))))
 }
 
 /// Repair cross-tool Thai DOCX formatting issues (such as files exported from Google Docs or
@@ -429,12 +445,6 @@ fn fix_thai_word_compat(s: &mut Session, _: &Value) -> CmdResult {
         obj.insert("runsCleaned".into(), json!(cleaned_runs));
     }
     Ok(out)
-}
-
-/// Set the alignment as seen on the page in every selected paragraph, in its own direction.
-fn set_align(s: &mut Session, a: Align) -> CmdResult {
-    let focus_rtl = cur(s).bidi;
-    fmt(s, &|p| p.align = Some(a.visual(p.bidi.unwrap_or(focus_rtl))))
 }
 
 /// Paragraph reading order (Word's Right-to-Left / Left-to-Right Text Direction buttons). Only
@@ -785,7 +795,11 @@ const MAX_TABS: usize = 64;
 fn tabs(s: &mut Session, v: &Value) -> CmdResult {
     let stops = |k: &str| -> Result<Option<Vec<TabStop>>, CmdError> {
         let Some(x) = v.get(k).filter(|x| !x.is_null()) else { return Ok(None) };
-        let list: Vec<TabStop> = serde_json::from_value(x.clone()).map_err(|e| CmdError::Params(format!("`{k}`: {e}")))?;
+        let mut list: Vec<TabStop> = serde_json::from_value(x.clone()).map_err(|e| CmdError::Params(format!("`{k}`: {e}")))?;
+        // A right-margin stop's position is a placeholder: there is one per paragraph.
+        for t in list.iter_mut().filter(|t| t.is_margin()) {
+            t.pos = wordcraft_doc::props::MARGIN_TAB_POS;
+        }
         if list.len() > MAX_TABS {
             return Err(CmdError::Params(format!("at most {MAX_TABS} tab stops")));
         }

@@ -834,6 +834,32 @@ fn find_replace() {
 }
 
 #[test]
+fn replace_thai_with_exception_words() {
+    // REPLEX.1 (feedback row 46): replacing ข้า with ฉัน must leave ข้าพเจ้า and ข้าว whole.
+    let mut s = s();
+    let doc = "ข้าพเจ้าขอรับรองว่า ข้า กินข้าวแล้ว ข้าจะไปตลาด";
+    run(&mut s, "document.setText", json!({"text": doc}));
+    let r = run(&mut s, "edit.findContainingWords", json!({"text": "ข้า"}));
+    let words: Vec<&str> = r["words"].as_array().unwrap().iter().filter_map(|w| w["word"].as_str()).collect();
+    assert!(words.contains(&"ข้าพเจ้า") && words.contains(&"ข้าว"), "{words:?}");
+    let r = run(&mut s, "edit.replaceAll", json!({"text": "ข้า", "with": "ฉัน", "except": ["ข้าพเจ้า", "ข้าว"]}));
+    assert_eq!((r["replaced"].as_u64(), r["skipped"].as_u64()), (Some(2), Some(2)));
+    assert_eq!(text(&s), "ข้าพเจ้าขอรับรองว่า ฉัน กินข้าวแล้ว ฉันจะไปตลาด");
+    // Find Next skips them too, and `except: null` clears the list.
+    run(&mut s, "document.setText", json!({"text": doc}));
+    assert_eq!(run(&mut s, "edit.find", json!({"text": "ข้า"}))["count"], 2);
+    assert_eq!(run(&mut s, "edit.find", json!({"text": "ข้า", "except": null}))["count"], 4);
+    // Whole words with Thai: the dictionary word breaker, not `\b` (which never matched ข้าจะ).
+    let r = run(&mut s, "edit.replaceAll", json!({"text": "ข้า", "with": "ฉัน", "wholeWord": true}));
+    assert_eq!(r["replaced"], 2);
+    assert_eq!(text(&s), "ข้าพเจ้าขอรับรองว่า ฉัน กินข้าวแล้ว ฉันจะไปตลาด");
+    // Latin whole words are unchanged.
+    run(&mut s, "document.setText", json!({"text": "cat cathedral"}));
+    assert_eq!(run(&mut s, "edit.find", json!({"text": "cat", "wholeWord": true}))["count"], 1);
+    assert_eq!(run(&mut s, "edit.find", json!({"text": "cat", "wholeWord": false, "except": "Cathedral"}))["count"], 1);
+}
+
+#[test]
 fn find_replace_special_codes() {
     // ^p finds paragraph marks across paragraphs; Replace All with ^p splits paragraphs and is one undo step.
     let mut s = s();
@@ -2105,6 +2131,91 @@ fn cell_size_boxes_apply_to_the_whole_selection() {
     run(&mut s, "edit.undo", json!({}));
     assert_eq!((heights(&s), widths(&s)), mid);
 }
+/// Distribute Columns / Rows act on the selected columns or rows only, like Word: the others keep
+/// their sizes. With the caret alone (one column, one row) every column or row is distributed.
+#[test]
+fn distribute_acts_on_the_selected_columns_and_rows() {
+    use wordcraft_doc::{Path, StoryRef};
+    let mut s = s();
+    run(&mut s, "insert.table", json!({"rows": 3, "cols": 4}));
+    let ti = s.doc.body.iter().position(|b| b.as_table().is_some()).unwrap() as u32;
+    let table = |s: &Session| s.doc.body.iter().find_map(|b| b.as_table()).unwrap().clone();
+    let at = |r: u32, c: u32| Pos { story: StoryRef::Body, path: Path(vec![ti, r, c, 0]), off: 0 };
+    // Uneven widths and heights first.
+    s.doc.body.iter_mut().for_each(|b| {
+        if let wordcraft_doc::Block::Table(t) = std::sync::Arc::make_mut(b) {
+            t.grid = vec![100.0, 50.0, 150.0, 60.0];
+            t.rows[0].props.height = Some(20.0);
+            t.rows[1].props.height = Some(40.0);
+        }
+    });
+    // Columns 2 and 3 (index 1, 2) selected, top to bottom.
+    s.sel = crate::Selection { anchor: at(0, 1), focus: at(2, 2) };
+    run(&mut s, "table.distributeColumns", json!({}));
+    assert_eq!(table(&s).grid, vec![100.0, 100.0, 100.0, 60.0]);
+    // Rows 1 and 2 selected: row 3 keeps its height.
+    s.sel = crate::Selection { anchor: at(0, 0), focus: at(1, 0) };
+    let laid = |s: &mut Session| laid_rows(s, ti);
+    let before = laid(&mut s);
+    run(&mut s, "table.distributeRows", json!({}));
+    let hs = table(&s).rows.iter().map(|r| r.props.height).collect::<Vec<_>>();
+    assert!(hs[0].is_some() && hs[0] == hs[1] && hs[2].is_none(), "{hs:?}");
+    let after = laid(&mut s);
+    assert!((after[0] - after[1]).abs() < 0.01, "{before:?} -> {after:?}");
+    assert!((after[0] + after[1] - before[0] - before[1]).abs() < 0.01, "same height: {before:?} -> {after:?}");
+    assert!((after[2] - before[2]).abs() < 0.01, "row 3 untouched");
+    // The caret alone: every column.
+    s.sel = crate::Selection::caret(at(0, 0));
+    run(&mut s, "table.distributeColumns", json!({}));
+    assert_eq!(table(&s).grid, vec![90.0; 4]);
+}
+
+/// Laid-out height of each row of the body table at block `ti` (shortest cell per row).
+fn laid_rows(s: &mut Session, ti: u32) -> Vec<f32> {
+    let tp = wordcraft_doc::Path(vec![ti]);
+    let mut rows: Vec<f32> = Vec::new();
+    for it in s.layout().pages.iter().flat_map(|pg| pg.items.iter()) {
+        if let wordcraft_layout::Placed::Cell { rect, covered: false, table, row, .. } = it
+            && *table == tp
+        {
+            if rows.len() <= *row {
+                rows.resize(*row + 1, f32::MAX);
+            }
+            rows[*row] = rows[*row].min(rect.h);
+        }
+    }
+    rows
+}
+
+/// Feedback 2026-12-14: Distribute Rows on rows of uneven height (one dragged taller, the rest
+/// automatic) made every row as tall as the tallest, so the table grew. Like Word, the rows now
+/// share the height they had: the table keeps its height.
+#[test]
+fn distribute_rows_keeps_the_table_height() {
+    use wordcraft_doc::{Path, StoryRef};
+    let mut s = s();
+    run(&mut s, "insert.table", json!({"rows": 4, "cols": 2}));
+    let ti = s.doc.body.iter().position(|b| b.as_table().is_some()).unwrap() as u32;
+    let at = |r: u32, c: u32| Pos { story: StoryRef::Body, path: Path(vec![ti, r, c, 0]), off: 0 };
+    s.sel = crate::Selection::caret(at(1, 0));
+    run(&mut s, "table.rowHeight", json!({"height": 60.0}));
+    let before = laid_rows(&mut s, ti);
+    assert!(before[1] > before[0] + 20.0, "{before:?}");
+    // Rows 1-4 selected.
+    s.sel = crate::Selection { anchor: at(0, 0), focus: at(3, 1) };
+    run(&mut s, "table.distributeRows", json!({}));
+    let after = laid_rows(&mut s, ti);
+    let (sb, sa): (f32, f32) = (before.iter().sum(), after.iter().sum());
+    assert!((sb - sa).abs() < 0.01, "table height kept: {before:?} -> {after:?}");
+    // Even rows (the last one also holds the table's bottom border).
+    assert!(after.iter().all(|h| (h - after[0]).abs() < 1.0), "rows even: {after:?}");
+    let t = s.doc.body.iter().find_map(|b| b.as_table()).unwrap();
+    assert!(t.rows.iter().all(|r| r.props.height.is_some() && r.props.height == t.rows[0].props.height));
+    // One Undo puts the rows back.
+    run(&mut s, "edit.undo", json!({}));
+    assert_eq!(laid_rows(&mut s, ti), before);
+}
+
 /// Table Properties (#44): table, row, column and cell settings land as one undo step, and
 /// without settings the command reports the current ones (the dialog's source).
 #[test]
@@ -2979,6 +3090,73 @@ fn toc_and_fields() {
     assert!(t.contains("Summary\t1"), "{t}");
     run(&mut s, "references.updateToc", json!({}));
     assert_eq!(s.doc.plain_text(StoryRef::Body).matches("Summary\t").count(), 1, "one TOC entry after update");
+}
+
+/// Update page numbers only (TOC boundary menu, owner 2026-12-01): the entries keep what was typed
+/// into them and take the page their heading is on now, with and without hyperlinks (PAGEREF).
+#[test]
+fn update_toc_pages_keeps_entry_text() {
+    for hyperlinks in [false, true] {
+        let mut s = s();
+        run(&mut s, "document.setText", json!({"text": "Alpha\nBeta"}));
+        for i in 0..2 {
+            run(&mut s, "caret.set", json!({"pos": Pos::body(i, 0)}));
+            run(&mut s, "styles.apply", json!({"style": "Heading 1"}));
+        }
+        run(&mut s, "caret.docStart", json!({}));
+        run(&mut s, "references.toc", json!({"levels": 1, "hyperlinks": hyperlinks}));
+        let t = text(&s);
+        assert!(t.contains("Beta\t1"), "{hyperlinks}: {t}");
+        // Type into the first entry, then push Beta onto page 2.
+        let (start, _) = crate::cmd::references::toc_range(&s).unwrap();
+        let first = (start + 1..s.doc.body.len()).find(|i| text_of(&s, *i).starts_with("Alpha")).unwrap();
+        run(&mut s, "caret.set", json!({"pos": Pos::body(first, 0)}));
+        run(&mut s, "text.insert", json!({"text": "Chapter "}));
+        let beta = s
+            .doc
+            .body
+            .iter()
+            .position(|b| b.as_para().is_some_and(|p| p.props.style.as_deref() == Some("Heading1") && p.plain_text().contains("Beta")))
+            .unwrap();
+        let off = s.doc.body[beta].as_para().unwrap().text.find("Beta").unwrap();
+        run(&mut s, "caret.set", json!({"pos": Pos::body(beta, off)}));
+        run(&mut s, "insert.pageBreak", json!({}));
+        run(&mut s, "references.updateTocPages", json!({}));
+        let t = text(&s);
+        assert!(t.contains("Chapter Alpha\t1"), "{hyperlinks}: typed text kept: {t}");
+        assert!(t.contains("Beta\t2"), "{hyperlinks}: new page: {t}");
+        // Update Entire Table drops the typed text.
+        run(&mut s, "references.updateToc", json!({}));
+        let t = text(&s);
+        assert!(!t.contains("Chapter"), "{hyperlinks}: {t}");
+        assert!(t.contains("Beta\t2"), "{hyperlinks}: {t}");
+    }
+}
+
+/// The caption's gold frame (owner, 2026-12-01): the caret in a caption finds it; Remove Caption
+/// takes it out and Update Numbering numbers the rest again.
+#[test]
+fn caption_at_caret_removes_and_renumbers() {
+    let mut s = s();
+    run(&mut s, "document.setText", json!({"text": "หนึ่ง\nสอง"}));
+    run(&mut s, "caret.set", json!({"pos": Pos::body(0, 0)}));
+    run(&mut s, "references.caption", json!({"label": "ภาพที่", "text": "แรก"}));
+    run(&mut s, "caret.set", json!({"pos": Pos::body(2, 0)}));
+    run(&mut s, "references.caption", json!({"label": "ภาพที่", "text": "ที่สอง"}));
+    run(&mut s, "references.updateCaptionNumbers", json!({}));
+    assert!(text(&s).contains("ภาพที่ 2 ที่สอง"), "{}", text(&s));
+    run(&mut s, "caret.set", json!({"pos": Pos::body(0, 0)}));
+    assert!(crate::cmd::references::caption_at_caret(&s).is_none(), "body text is not a caption");
+    run(&mut s, "caret.set", json!({"pos": Pos::body(1, 2)}));
+    assert_eq!(crate::cmd::references::caption_at_caret(&s), Some((1, "ภาพที่".to_string())));
+    run(&mut s, "references.removeCaption", json!({}));
+    assert!(!text(&s).contains("แรก"), "{}", text(&s));
+    run(&mut s, "references.updateCaptionNumbers", json!({}));
+    assert!(text(&s).contains("ภาพที่ 1 ที่สอง"), "{}", text(&s));
+}
+
+fn text_of(s: &Session, i: usize) -> String {
+    s.doc.body.get(i).and_then(|b| b.as_para()).map(|p| p.plain_text()).unwrap_or_default()
 }
 
 #[test]
@@ -3964,7 +4142,7 @@ fn scratch_dir(name: &str) -> std::path::PathBuf {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn tiny_png() -> Vec<u8> {
+pub(crate) fn tiny_png() -> Vec<u8> {
     let mut png = Vec::new();
     image::RgbaImage::from_pixel(2, 2, image::Rgba([200, 30, 30, 255]))
         .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
@@ -4687,6 +4865,32 @@ fn style_inspector_pane_and_hostile_params() {
     assert!(s.run("styles.inspectorClear", &json!({"level": "characterFormatting"})).is_ok());
 }
 
+/// Navigation › Results follows edits, as in Word: a match deleted after Ctrl+F leaves the list
+/// (it used to linger, and clicking it selected where the text had been), and new ones join it.
+#[test]
+fn find_results_follow_edits() {
+    let mut s = s();
+    run(&mut s, "text.insert", json!({"text": "ประธานกรรมการสอบสวน ตอบข้อหารือกรณีดังกล่าวว่า ประเด็นที่"}));
+    assert_eq!(run(&mut s, "edit.find", json!({"text": "ตอบข้อหารือกรณีดังกล่าว"}))["count"], 1);
+    assert_eq!(s.find_results().len(), 1);
+    // Find selected the match; delete it.
+    run(&mut s, "text.backspace", json!({}));
+    assert!(s.find_results().is_empty(), "deleted match still listed: {:?}", s.find_results());
+    // Undo brings it back into the list.
+    run(&mut s, "edit.undo", json!({}));
+    assert_eq!(s.find_results().len(), 1);
+    // Typing it again adds a result.
+    run(&mut s, "caret.set", json!({"pos": {"story": "body", "path": [0], "off": 0}}));
+    run(&mut s, "text.insert", json!({"text": "ตอบข้อหารือกรณีดังกล่าว "}));
+    assert_eq!(s.find_results().len(), 2);
+    // Results found only within a selection are dropped after an edit.
+    run(&mut s, "select.text", json!({"text": "ประธาน"}));
+    run(&mut s, "edit.advancedFind", json!({"text": "ธาน", "in": "selection"}));
+    assert_eq!(s.find_results().len(), 1);
+    run(&mut s, "text.insert", json!({"text": "x"}));
+    assert!(s.find_results().is_empty());
+}
+
 /// Home › Editing › Find › Advanced Find: every match, in the body or a selection, with Reading Highlight.
 #[test]
 fn advanced_find_lists_and_highlights_matches() {
@@ -4934,13 +5138,11 @@ fn table_style_parts_format_every_table_using_the_style() {
 /// View › Show › Text Boundaries (a thin grey outline around each page's text area, on screen only):
 /// on by default, toggled by `view.textBoundaries`, independent of the gridlines, and not an undoable edit.
 #[test]
-fn text_boundaries_are_on_by_default_and_toggle_on_their_own() {
+fn text_boundaries_are_off_by_default_and_toggle_on_their_own() {
     let mut s = s();
-    assert!(s.view.text_boundaries && !s.view.gridlines);
-    run(&mut s, "view.textBoundaries", json!({"value": false}));
-    assert!(!s.view.text_boundaries && !s.view.gridlines);
+    assert!(!s.view.text_boundaries && !s.view.gridlines, "hidden by default (owner, 2026-12-07)");
     run(&mut s, "view.textBoundaries", json!({}));
-    assert!(s.view.text_boundaries, "no value toggles");
+    assert!(s.view.text_boundaries && !s.view.gridlines, "no value toggles");
     run(&mut s, "view.gridlines", json!({"value": true}));
     run(&mut s, "view.textBoundaries", json!({"value": false}));
     assert!(s.view.gridlines && !s.view.text_boundaries);
@@ -5130,6 +5332,14 @@ fn zoom_in_and_out_step_from_current_zoom_and_leave_fit_modes() {
     run(&mut s, "view.zoomOut", json!({}));
     run(&mut s, "view.zoomOut", json!({}));
     assert_eq!(pct(&s), 90);
+    // BOOKVIEW.1: Facing Pages with Cover is Multiple Pages with the cover alone; any other zoom leaves it.
+    run(&mut s, "view.bookPages", json!({}));
+    assert!(s.view.multi_page && s.view.book_pages && s.view.fit == "multiplePages");
+    run(&mut s, "view.multiplePages", json!({}));
+    assert!(s.view.multi_page && !s.view.book_pages);
+    run(&mut s, "view.bookPages", json!({}));
+    run(&mut s, "view.zoom100", json!({}));
+    assert!(!s.view.book_pages);
     for fit in ["view.pageWidth", "view.onePage", "view.multiplePages"] {
         run(&mut s, fit, json!({}));
         assert!(!s.view.fit.is_empty());
@@ -5348,6 +5558,23 @@ fn para_tabs_set_clear_and_undo() {
     assert_eq!(s.doc.settings.default_tab, 36.0, "one undo step restores stops and default together");
     assert!(s.run("para.tabs", &json!({"set": [{"pos": f64::MAX}]})).is_err());
     assert!(s.run("para.tabs", &json!({"clear": "x"})).is_err());
+}
+
+/// A right-margin stop has one placeholder position whatever `pos` says, so setting it again
+/// replaces it, and `clear` at that position removes it.
+#[test]
+fn para_tabs_right_margin_stop() {
+    use wordcraft_doc::props::{MARGIN_TAB_POS, TabAlign, TabLeader, TabStop};
+    let mut s = s();
+    run(&mut s, "text.insert", json!({"text": "Chapter\t1"}));
+    let direct = |s: &Session| s.doc.para_at(&s.sel.focus).and_then(|p| p.props.tabs.clone()).unwrap_or_default();
+    run(&mut s, "para.tabs", json!({"set": [{"pos": 100.0, "align": "rightMargin"}]}));
+    run(&mut s, "para.tabs", json!({"set": [{"pos": 200.0, "align": "rightMargin", "leader": "dot"}]}));
+    assert_eq!(direct(&s), vec![TabStop::margin(TabLeader::Dot)]);
+    assert_eq!(direct(&s)[0].pos, MARGIN_TAB_POS);
+    assert_eq!(direct(&s)[0].align, TabAlign::RightMargin);
+    run(&mut s, "para.tabs", json!({"clear": [MARGIN_TAB_POS]}));
+    assert!(direct(&s).is_empty());
 }
 
 /// #320: changing only the default tab interval (a document setting) is its own undo step,
@@ -6214,8 +6441,12 @@ fn list_buttons_follow_the_paragraphs_own_level() {
     s.doc.numbering.nums.iter_mut().find(|n| n.id == num).unwrap().level_overrides.push((1, numbered));
     run(&mut s, "para.listLevel", json!({"level": 1}));
     assert_eq!(state(&s), ListButtons { bullets: false, numbering: true, multilevel: false });
-    run(&mut s, "para.numbering", json!({}));
+    run(&mut s, "para.numbering", json!({"kind": "numbered"}));
     assert_eq!(state(&s), ListButtons { bullets: false, numbering: true, multilevel: false }, "1. a. i. is not multilevel");
+    // The Numbering button's own 1. carries its number down (1.1, 1.1.1): multilevel too.
+    run(&mut s, "para.numbering", json!({"off": true}));
+    run(&mut s, "para.numbering", json!({}));
+    assert_eq!(state(&s), ListButtons { bullets: false, numbering: true, multilevel: true });
     // Legal numbering (1. 1.1. 1.1.1.) numbers levels together, even on its first level. (Its
     // first level reads like "1." numbering, which the button would toggle off, so start plain.)
     run(&mut s, "para.numbering", json!({"off": true}));
@@ -6787,6 +7018,28 @@ fn hide_white_space_toggles_view_state_only() {
     assert_eq!(s.doc.body.len(), before, "a view option never edits the document");
 }
 
+/// RULER.1/.2: the rulers start hidden; the Ruler menu's check boxes pick which show, ticking
+/// one while hidden shows that one alone, unticking the last hides them, and the Ruler button
+/// shows both again when neither is chosen.
+#[test]
+fn rulers_start_hidden_and_each_can_be_shown_alone() {
+    let mut s = s();
+    assert!(!s.view.ruler, "rulers start hidden");
+    run(&mut s, "view.rulerVertical", json!({"value": true}));
+    assert!(s.view.ruler && s.view.ruler_vertical && !s.view.ruler_horizontal, "only the vertical ruler");
+    run(&mut s, "view.rulerHorizontal", json!({"value": true}));
+    assert!(s.view.ruler_horizontal && s.view.ruler_vertical, "both");
+    run(&mut s, "view.rulerHorizontal", json!({"value": false}));
+    run(&mut s, "view.rulerVertical", json!({"value": false}));
+    assert!(!s.view.ruler, "unticking the last ruler hides them");
+    run(&mut s, "view.ruler", json!({}));
+    assert!(s.view.ruler && s.view.ruler_horizontal && s.view.ruler_vertical, "the button shows both");
+    run(&mut s, "view.rulerVertical", json!({}));
+    run(&mut s, "view.ruler", json!({}));
+    run(&mut s, "view.ruler", json!({}));
+    assert!(s.view.ruler && s.view.ruler_horizontal && !s.view.ruler_vertical, "the button keeps the choice");
+}
+
 /// The first SmartArt (or other graphic) in the body, selected.
 fn select_graphic(s: &mut Session) {
     let (path, off) = (0..s.doc.body.len() as u32)
@@ -7310,8 +7563,9 @@ fn bibliography_sorts_polish_authors() {
     assert!(at("Lis") < at("Łukasiewicz") && at("Łukasiewicz") < at("Mazur"), "{t}");
 }
 
-/// A new blank document takes its paper from the region, and lengths are shown in the region's
-/// unit with its decimal separator; an explicit Measurement units choice still wins (#838).
+/// A new blank document takes its paper from the region, and lengths are shown in centimetres
+/// (UNITS.1) with the region's decimal separator; an explicit Measurement units choice still
+/// wins (#838).
 #[test]
 fn new_documents_follow_the_region() {
     // Poland: A4, centimetres, decimal comma.
@@ -7324,10 +7578,11 @@ fn new_documents_follow_the_region() {
     assert_eq!(s.units(), wordcraft_geom::Unit::Centimeters);
     assert_eq!(s.format_length(sp.margin_left), "2,54 cm");
     let o = run(&mut s, "file.options", json!({"pane": "advanced", "units": "auto"}));
-    assert_eq!((o["units"].as_str(), o["unitsFromRegion"].as_bool()), (Some("centimeters"), Some(true)));
+    assert_eq!((o["units"].as_str(), o["unitsAutomatic"].as_bool()), (Some("centimeters"), Some(true)));
+    assert_eq!(o["unitsFromRegion"].as_bool(), Some(true), "the older name still answers");
     assert_eq!((o["region"]["paper"].as_str(), o["region"]["decimal"].as_str()), (Some("A4"), Some(",")));
 
-    // The user's own choice wins over the region, and `auto` gives the region's back.
+    // The user's own choice wins, and `auto` gives centimetres back.
     run(&mut s, "file.options", json!({"units": "inches"}));
     assert_eq!(s.units(), wordcraft_geom::Unit::Inches);
     assert_eq!(s.format_length(108.0), "1,5\"");
@@ -7348,16 +7603,22 @@ fn new_documents_follow_the_region() {
     run(&mut s, "file.options", json!({"region": ""}));
     assert_eq!(s.prefs.region, None);
 
-    // The United States: Letter and inches.
+    // The United States: Letter paper, but centimetres too unless the user picks inches
+    // (UNITS.1); the inch choice is saved and wins.
     let mut us = Session::new(wordcraft_doc::Document::new());
     run(&mut us, "file.options", json!({"region": "en-US"}));
     run(&mut us, "file.new", json!({"template": "blank"}));
     let sp = &us.doc.last_section;
     assert_eq!((sp.page_w, sp.page_h), (612.0, 792.0));
-    assert_eq!(us.units(), wordcraft_geom::Unit::Inches);
-    assert_eq!(us.format_length(72.0), "1\"");
-    run(&mut us, "file.options", json!({"units": "centimeters"}));
+    assert_eq!(us.units(), wordcraft_geom::Unit::Centimeters);
     assert_eq!(us.format_length(72.0), "2.54 cm");
+    let o = run(&mut us, "file.options", json!({"units": "inches"}));
+    assert_eq!((o["units"].as_str(), o["unitsAutomatic"].as_bool()), (Some("inches"), Some(false)));
+    assert_eq!(us.format_length(72.0), "1\"");
+    let saved: serde_json::Value = serde_json::to_value(&us.prefs).unwrap();
+    assert_eq!(saved["measurementUnits"], "inches");
+    let back: crate::Prefs = serde_json::from_value(saved).unwrap();
+    assert_eq!(back.units, Some(wordcraft_geom::Unit::Inches), "a saved inch choice loads as inches");
 
     // Templates keep their own size; a headless session is en-US; junk is refused or read as en-US.
     let mut t = Session::new(wordcraft_doc::Document::new());
@@ -8949,4 +9210,616 @@ fn style_sets_make_thai_headings_bold_or_italic_too() {
     assert!(s.doc.styles.resolve_char(Some("Heading1"), &cs).bold_cs, "basic");
     run(&mut s, "design.styleSet", json!({ "name": "casual" }));
     assert!(s.doc.styles.resolve_char(Some("Heading2"), &cs).italic_cs, "casual");
+}
+
+/// The Thai official memo template (บันทึกข้อความ) opens with its Garuda emblem, its heading
+/// fields and the guidance text, as a new untitled A4 document. (One page in TH Sarabun New; the
+/// page count isn't checked here, as a machine without it lays Thai out in a wider font.)
+#[test]
+fn the_memo_template_opens_with_its_emblem() {
+    let mut s = s();
+    run(&mut s, "file.new", json!({"template": "memo"}));
+    let body = text(&s);
+    for part in ["ส่วนราชการ", "วันที่", "เรื่อง", "เรียน", "(ภาคเหตุ)", "(ภาคสรุป)", "ตำแหน่งผู้จัดทำบันทึก"]
+    {
+        assert!(body.contains(part), "{part} in the memo");
+    }
+    assert_eq!(s.doc.media.len(), 1, "the Garuda emblem");
+    assert!(s.path.is_none() && !s.dirty);
+    assert_eq!((s.doc.last_section.page_w.round(), s.doc.last_section.page_h.round()), (595.0, 842.0), "A4");
+    assert!(crate::sample::TEMPLATE_IDS.contains(&"memo"));
+}
+
+/// The Thai external letter template (หนังสือภายนอก) opens with its Garuda emblem, its heading
+/// lines, the guidance text and the signature block, as a new untitled A4 document.
+#[test]
+fn the_external_letter_template_opens_with_its_emblem() {
+    let mut s = s();
+    run(&mut s, "file.new", json!({"template": "external-letter"}));
+    let body = text(&s);
+    for part in ["ที่ (รหัสหน่วยงาน)", "เรื่อง", "เรียน", "อ้างถึง", "สิ่งที่ส่งมาด้วย", "(ภาคเหตุ)", "(ภาคความประสงค์)", "(ภาคสรุป)", "ขอแสดงความนับถือ", "ตำแหน่งผู้จัดทำ"]
+    {
+        assert!(body.contains(part), "{part} in the external letter");
+    }
+    assert_eq!(s.doc.media.len(), 1, "the Garuda emblem");
+    assert!(s.path.is_none() && !s.dirty);
+    assert_eq!((s.doc.last_section.page_w.round(), s.doc.last_section.page_h.round()), (595.0, 842.0), "A4");
+    assert!(crate::sample::TEMPLATE_IDS.contains(&"external-letter"));
+}
+
+/// The RMUTK project report template (รูปเล่มโครงงาน มทร.กรุงเทพ) opens with the university
+/// emblem and the two sample pictures, every part from the cover to the author biography, and
+/// the TH Sarabun New body text, as a new untitled A4 document.
+#[test]
+fn the_rmutk_project_template_opens_with_every_part() {
+    let mut s = s();
+    run(&mut s, "file.new", json!({"template": "rmutk-project"}));
+    let body = text(&s);
+    for part in [
+        "มหาวิทยาลัยเทคโนโลยีราชมงคลกรุงเทพ",
+        "RAJAMANGALA UNIVERSITY OF TECHNOLOGY KRUNGTHEP",
+        "หน้าอนุมัติโครงงาน",
+        "กิตติกรรมประกาศ",
+        "บทคัดย่อ",
+        "ABSTRACT",
+        "สารบัญ",
+        "ความสำคัญและที่มาของปัญหา",
+        "ภาพที่ 2.1 ตัวอย่างภาพ",
+        "ตารางที่ 4.1 ใส่ชื่อตารางที่นี่",
+        "บรรณานุกรม",
+        "ประวัติผู้จัดทำ",
+    ] {
+        assert!(body.contains(part), "{part} in the project report");
+    }
+    assert_eq!(s.doc.media.len(), 3, "the emblem and two sample pictures");
+    assert!(s.path.is_none() && !s.dirty);
+    assert_eq!((s.doc.last_section.page_w.round(), s.doc.last_section.page_h.round()), (595.0, 842.0), "A4");
+    assert!(crate::sample::TEMPLATE_IDS.contains(&"rmutk-project"));
+}
+
+/// File › Options › General › When creating new documents: blank documents (and opened plain
+/// text) start in the chosen font and size; open documents and templates keep theirs.
+#[test]
+fn new_documents_start_in_the_default_font_chosen_in_options() {
+    let mut s = s();
+    s.set_thai_defaults(true);
+    let r = run(&mut s, "file.options", json!({}));
+    assert_eq!((r["defaultFont"].as_str(), r["defaultFontSize"].as_f64()), (Some("TH Sarabun New"), Some(16.0)));
+    run(&mut s, "text.insert", json!({"text": "kept"}));
+    let r = run(&mut s, "file.options", json!({"defaultFont": " Sarabun ", "defaultFontSize": 14}));
+    assert_eq!((r["defaultFont"].as_str(), r["defaultFontSize"].as_f64(), r["opened"].as_bool()), (Some("Sarabun"), Some(14.0), Some(false)));
+    assert_eq!(s.doc.styles.default_chr.font.as_deref(), Some("TH Sarabun New"), "the open document keeps its font");
+
+    run(&mut s, "file.new", json!({}));
+    let d = &s.doc.styles.default_chr;
+    assert_eq!((d.font.as_deref(), d.font_cs.as_deref(), d.size), (Some("Sarabun"), Some("Sarabun"), Some(14.0)));
+    assert_eq!((s.doc.settings.major_font.as_str(), s.doc.settings.minor_font.as_str()), ("Sarabun", "Sarabun"));
+    let h1 = s.doc.styles.get("Heading1").unwrap();
+    assert_eq!(h1.chr.font.as_deref(), Some("Sarabun"), "headings follow");
+    assert!(!s.doc.styles.styles.iter().any(|st| st.chr.font.as_deref() == Some("TH Sarabun New")), "no style keeps the old font");
+
+    let data = crate::cmd::insert::base64_encode("บันทึก".as_bytes());
+    run(&mut s, "file.open", json!({"path": "note.txt", "data": data}));
+    assert_eq!(s.doc.styles.default_chr.font.as_deref(), Some("Sarabun"), "plain text gets a new document's font");
+
+    run(&mut s, "file.new", json!({"template": "letter"}));
+    assert_ne!(s.doc.styles.default_chr.font.as_deref(), Some("Sarabun"), "templates keep their fonts");
+
+    // auto: KhianKrub's own again.
+    let r = run(&mut s, "file.options", json!({"defaultFont": "auto", "defaultFontSize": "auto"}));
+    assert_eq!((r["defaultFont"].as_str(), r["defaultFontSize"].as_f64()), (Some("TH Sarabun New"), Some(16.0)));
+}
+
+/// File › Options › General › New documents: blank documents start on the chosen paper with the
+/// chosen margins; open documents and templates keep theirs; auto goes back to A4, 2.54 cm.
+#[test]
+fn new_documents_start_on_the_default_paper_and_margins() {
+    let mut s = s();
+    s.set_thai_defaults(true);
+    let r = run(&mut s, "file.options", json!({}));
+    assert_eq!(r["defaultPaper"].as_str(), Some("A4"));
+    assert_eq!(r["defaultMargins"]["left"].as_f64(), Some(72.0));
+    assert_eq!((r["defaultPaperChosen"].as_bool(), r["defaultMarginsChosen"].as_bool()), (Some(false), Some(false)));
+
+    run(&mut s, "text.insert", json!({"text": "kept"}));
+    let r = run(&mut s, "file.options", json!({"defaultPaper": " letter ", "defaultMargins": {"top": 108, "left": 108}}));
+    assert_eq!((r["defaultPaper"].as_str(), r["opened"].as_bool()), (Some("Letter"), Some(false)));
+    assert_eq!(s.prefs.default_margins, Some([108.0, 72.0, 108.0, 72.0]), "sides left out keep their value");
+    assert_eq!(s.doc.last_section.page_w.round(), 595.0, "the open document keeps its paper");
+
+    run(&mut s, "file.new", json!({}));
+    let x = &s.doc.last_section;
+    assert_eq!((x.page_w, x.page_h), (612.0, 792.0));
+    assert_eq!((x.margin_top, x.margin_bottom, x.margin_left, x.margin_right), (108.0, 72.0, 108.0, 72.0));
+    assert_eq!(s.doc.styles.default_chr.font.as_deref(), Some("TH Sarabun New"), "the font is still KhianKrub's");
+
+    // The blank document a session starts with picks the saved choice up (desktop and web).
+    let mut fresh = Session::new(crate::blank_document(&wordcraft_geom::Region::from_tag("th-TH")));
+    fresh.prefs = s.prefs.clone();
+    fresh.set_thai_defaults(true);
+    assert_eq!((fresh.doc.last_section.page_w, fresh.doc.last_section.margin_left), (612.0, 108.0));
+    let mut web = Session::new(crate::blank_document(&wordcraft_geom::Region::from_tag("th-TH")));
+    web.set_thai_defaults(true);
+    web.prefs = s.prefs.clone();
+    web.apply_default_font_to_blank();
+    assert_eq!((web.doc.last_section.page_h, web.doc.last_section.margin_top), (792.0, 108.0));
+    assert!(!web.dirty && !web.can_undo());
+
+    run(&mut s, "file.new", json!({"template": "letter"}));
+    assert!(s.doc.last_section.margin_left != 108.0 || s.doc.last_section.page_w != 612.0, "templates keep their page");
+
+    // Margins that leave no room for text on the paper are not used.
+    run(&mut s, "file.options", json!({"defaultPaper": "A5", "defaultMargins": {"left": 300, "right": 300}}));
+    run(&mut s, "file.new", json!({}));
+    assert_eq!((s.doc.last_section.page_w.round(), s.doc.last_section.margin_left), (420.0, 72.0));
+
+    let r = run(&mut s, "file.options", json!({"defaultPaper": "auto", "defaultMargins": "auto"}));
+    assert_eq!((r["defaultPaper"].as_str(), r["defaultMargins"]["top"].as_f64()), (Some("A4"), Some(72.0)));
+    run(&mut s, "file.new", json!({}));
+    assert_eq!((s.doc.last_section.page_w.round(), s.doc.last_section.margin_left), (595.0, 72.0));
+}
+
+#[test]
+fn the_default_paper_and_margins_refuse_junk() {
+    let mut s = s();
+    for v in [
+        json!({"defaultPaper": "A9"}),
+        json!({"defaultPaper": 4}),
+        json!({"defaultMargins": {"top": -1}}),
+        json!({"defaultMargins": {"top": 5000}}),
+        json!({"defaultMargins": {"left": "wide"}}),
+        json!({"defaultMargins": [1, 2, 3, 4]}),
+    ] {
+        assert!(s.run("file.options", &v).is_err(), "{v}");
+    }
+    assert_eq!((s.prefs.default_paper.as_deref(), s.prefs.default_margins), (None, None));
+    // Damaged saved values are not used, and don't lose the other preferences.
+    let p: crate::Prefs = serde_json::from_value(json!({"defaultPaper": "nope", "defaultMargins": "x", "defaultFontSize": 14})).unwrap();
+    assert_eq!((p.user_default_paper(), p.default_margins, p.default_font_size), (None, None, Some(14.0)));
+    let p: crate::Prefs = serde_json::from_value(json!({"defaultMargins": [10, 20, 30, f64::MAX]})).unwrap();
+    assert_eq!(p.default_margins, None);
+}
+
+#[test]
+fn the_default_font_refuses_what_cannot_be_a_font() {
+    let mut s = s();
+    for v in [
+        json!({"defaultFont": ""}),
+        json!({"defaultFont": "a\nb"}),
+        json!({"defaultFont": 3}),
+        json!({"defaultFont": "x".repeat(256)}),
+        json!({"defaultFontSize": 0}),
+        json!({"defaultFontSize": 2000}),
+        json!({"defaultFontSize": "big"}),
+        json!({"defaultFontSize": true}),
+    ] {
+        assert!(s.run("file.options", &v).is_err(), "{v}");
+    }
+    assert_eq!(s.prefs.default_font, None);
+    // A damaged saved value is not used.
+    s.prefs.default_font = Some("\u{0}".into());
+    s.prefs.default_font_size = Some(f32::NAN);
+    assert_eq!(s.prefs.user_default_font(), (None, None));
+}
+
+/// Design › Set as Default: this document's body font and size become the default for new ones,
+/// and the untouched blank document a session starts with picks up saved preferences.
+#[test]
+fn set_as_default_saves_this_documents_font_for_new_documents() {
+    let mut s = s();
+    s.set_thai_defaults(true);
+    run(&mut s, "design.themeFonts", json!({"heading": "Sarabun", "body": "Sarabun"}));
+    s.doc.styles.default_chr.size = Some(15.0);
+    if let Some(n) = s.doc.styles.get_mut("Normal") {
+        n.chr.size = None;
+    }
+    let r = run(&mut s, "design.setDefault", json!({}));
+    assert_eq!((r["defaultFont"].as_str(), r["defaultFontSize"].as_f64()), (Some("Sarabun"), Some(15.0)));
+    assert_eq!((s.prefs.default_font.as_deref(), s.prefs.default_font_size), (Some("Sarabun"), Some(15.0)));
+
+    let mut fresh = Session::new(crate::blank_document(&wordcraft_geom::Region::from_tag("th-TH")));
+    fresh.prefs = s.prefs.clone();
+    fresh.set_thai_defaults(true);
+    let d = &fresh.doc.styles.default_chr;
+    assert_eq!((d.font.as_deref(), d.size), (Some("Sarabun"), Some(15.0)), "the sizes are not stepped up twice");
+    assert!(!fresh.dirty && !fresh.can_undo());
+
+    // Preferences read back after the Thai defaults (the web) reach the blank document too.
+    let mut web = Session::new(crate::blank_document(&wordcraft_geom::Region::from_tag("th-TH")));
+    web.set_thai_defaults(true);
+    web.prefs = s.prefs.clone();
+    web.apply_default_font_to_blank();
+    assert_eq!(web.doc.styles.default_chr.font.as_deref(), Some("Sarabun"));
+}
+
+/// Design › Watermark: a Thai text in the default Latin font takes the standard Thai font; a font
+/// given is kept; the size is Auto or a number (clamped); semitransparency and colour are set;
+/// junk sizes change nothing and remove clears it.
+#[test]
+fn watermark_command_sets_thai_font_size_and_transparency() {
+    let mut s = Session::new(wordcraft_doc::Document::from_text("Body"));
+    run(&mut s, "design.watermark", json!({"text": "ลับ"}));
+    let wm = s.doc.settings.watermark.clone().expect("watermark");
+    assert_eq!((wm.text.as_str(), wm.font.as_str(), wm.size), ("ลับ", wordcraft_doc::styles::THAI_FONT, None));
+    run(&mut s, "design.watermark", json!({"text": "ด่วนที่สุด", "font": "Sarabun", "size": 72, "semitransparent": false, "color": "C00000"}));
+    let wm = s.doc.settings.watermark.clone().expect("watermark");
+    assert_eq!(wm.font, "Sarabun");
+    assert_eq!(wm.size, Some(72.0));
+    assert!(!wm.semitransparent);
+    assert_eq!(wm.color, wordcraft_doc::Rgb(0xC0, 0, 0));
+    run(&mut s, "design.watermark", json!({"size": 1e9}));
+    assert_eq!(s.doc.settings.watermark.as_ref().and_then(|w| w.size), Some(wordcraft_doc::Watermark::MAX_SIZE));
+    for junk in [json!(-5), json!(null), json!("big"), json!([1])] {
+        run(&mut s, "design.watermark", json!({"size": junk}));
+        assert_eq!(s.doc.settings.watermark.as_ref().and_then(|w| w.size), Some(wordcraft_doc::Watermark::MAX_SIZE));
+    }
+    run(&mut s, "design.watermark", json!({"size": "auto"}));
+    assert_eq!(s.doc.settings.watermark.as_ref().and_then(|w| w.size), None);
+    run(&mut s, "design.watermark", json!({"remove": true}));
+    assert!(s.doc.settings.watermark.is_none());
+}
+
+/// Design › Watermark with a picture: it becomes the watermark (washed out at Auto, as Word starts
+/// it), scale and washout change it, a text watermark replaces it, and data that isn't a picture
+/// is refused without changing anything.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn watermark_command_takes_a_picture() {
+    let mut s = Session::new(wordcraft_doc::Document::from_text("Body"));
+    let data = crate::cmd::insert::base64_encode(&tiny_png());
+    run(&mut s, "design.watermark", json!({"picture": {"data": data}}));
+    let pic = s.doc.settings.watermark.clone().and_then(|w| w.picture).expect("picture");
+    assert!(s.doc.media.contains_key(&pic.media));
+    assert_eq!((pic.w, pic.h, pic.scale, pic.washout), (1.5, 1.5, None, true));
+    run(&mut s, "design.watermark", json!({"scale": 2, "washout": false}));
+    let pic = s.doc.settings.watermark.clone().and_then(|w| w.picture).expect("picture");
+    assert_eq!((pic.scale, pic.washout), (Some(2.0), false));
+    run(&mut s, "design.watermark", json!({"scale": "auto"}));
+    assert_eq!(s.doc.settings.watermark.clone().and_then(|w| w.picture).and_then(|p| p.scale), None);
+    let before = s.doc.settings.watermark.clone();
+    for bad in [json!({"data": "bm90IGEgcGljdHVyZQ=="}), json!({"data": "%%%"}), json!({}), json!({"path": "/no/such/file.png"})] {
+        assert!(s.run("design.watermark", &json!({"picture": bad})).is_err());
+        assert_eq!(s.doc.settings.watermark, before);
+    }
+    run(&mut s, "design.watermark", json!({"text": "สำเนา"}));
+    let wm = s.doc.settings.watermark.clone().expect("watermark");
+    assert!(wm.picture.is_none());
+    assert_eq!(wm.text, "สำเนา");
+}
+
+/// Design › Secrecy and Urgency: each class is set from its list or cleared, other text is
+/// refused without a change, and clearing both removes the marks.
+#[test]
+fn official_marks_command() {
+    let mut s = Session::new(wordcraft_doc::Document::from_text("Body"));
+    let v = run(&mut s, "design.officialMarks", json!({"secrecy": "ลับมาก", "urgency": "ด่วนที่สุด"}));
+    assert_eq!(v, json!({"secrecy": "ลับมาก", "urgency": "ด่วนที่สุด"}));
+    for bad in [json!({"secrecy": "ด่วน"}), json!({"urgency": "lol"}), json!({"secrecy": 3})] {
+        assert!(s.run("design.officialMarks", &bad).is_err());
+    }
+    assert_eq!(s.doc.settings.official_marks.as_ref().map(|m| m.secrecy.as_str()), Some("ลับมาก"));
+    run(&mut s, "design.officialMarks", json!({"urgency": null}));
+    assert_eq!(s.doc.settings.official_marks.as_ref().map(|m| m.urgency.as_str()), Some(""));
+    run(&mut s, "design.officialMarks", json!({"secrecy": ""}));
+    assert!(s.doc.settings.official_marks.is_none());
+}
+
+/// Insert › QR Code (QR.1): one picture, square, in a centred paragraph, the link under it as a
+/// centred hyperlink, the text after the caret going on as before; one undo step takes it all out.
+#[test]
+fn insert_qr_code_adds_one_centred_picture_and_caption_in_one_undo_step() {
+    use wordcraft_doc::para::InlineObject;
+    use wordcraft_doc::props::Align;
+    let mut s = Session::new(wordcraft_doc::Document::from_text("Scan here: after"));
+    run(&mut s, "select.text", json!({"text": "after"}));
+    run(&mut s, "caret.left", json!({}));
+    let before = text(&s);
+    assert!(s.run("insert.qrCode", &json!({"text": "  "})).is_err());
+    assert!(s.run("insert.qrCode", &json!({"text": "x", "color": "navy"})).is_err());
+    let r = run(&mut s, "insert.qrCode", json!({"text": "https://khiankrub.pages.dev", "size": 113.4, "color": "0E2F84"}));
+    let w = r["width"].as_f64().unwrap();
+    assert!((w - 113.4).abs() < 0.1 && r["height"] == r["width"]);
+    assert_eq!(s.doc.media.len(), 1);
+    let paras: Vec<_> = s.doc.para_paths(StoryRef::Body).iter().filter_map(|p| s.doc.para(StoryRef::Body, p).cloned()).collect();
+    assert_eq!(paras.len(), 4, "text before, the code, the caption, text after");
+    assert_eq!(paras[0].text, "Scan here: ");
+    assert!(matches!(paras[1].objects.as_slice(), [InlineObject::Image { .. }]));
+    assert_eq!(paras[1].props.align, Some(Align::Center));
+    assert_eq!(paras[2].text, "https://khiankrub.pages.dev");
+    assert_eq!(paras[2].props.align, Some(Align::Center));
+    assert_eq!(paras[3].text, "after");
+    assert_eq!(paras[3].props.align, None);
+    let png = image::load_from_memory(s.doc.media.values().next().unwrap()).unwrap().to_rgba8();
+    assert_eq!(png.width(), png.height());
+    // One undo step.
+    run(&mut s, "edit.undo", json!({}));
+    assert_eq!(text(&s), before);
+    // Without the caption: the code and the text after only.
+    let mut t = Session::new(wordcraft_doc::Document::new());
+    run(&mut t, "insert.qrCode", json!({"text": "hello", "caption": false}));
+    assert_eq!(t.doc.para_paths(StoryRef::Body).len(), 2);
+    // A caret inside a hyperlink: the code goes after the link, which stays whole.
+    let mut u = Session::new(wordcraft_doc::Document::new());
+    run(&mut u, "insert.link", json!({"url": "https://example.com", "text": "example"}));
+    run(&mut u, "caret.left", json!({}));
+    run(&mut u, "insert.qrCode", json!({"text": "https://example.com"}));
+    let first = u.doc.para_paths(StoryRef::Body).first().and_then(|p| u.doc.para(StoryRef::Body, p)).map(|p| p.text.clone());
+    assert_eq!(first.as_deref(), Some("example"));
+    // A logo in the middle (QRLOGO.1): the code's centre is the logo's colour; a bad logo is refused.
+    let logo = krub_qr::encode_png(&image::RgbaImage::from_pixel(16, 16, image::Rgba([200, 20, 20, 255])));
+    let mut l = Session::new(wordcraft_doc::Document::new());
+    assert!(l.run("insert.qrCode", &json!({"text": "https://example.com", "logo": "%%"})).is_err());
+    run(&mut l, "insert.qrCode", json!({"text": "https://example.com", "logo": krub_qr::base64_encode(&logo), "logoSize": 2}));
+    let png = image::load_from_memory(l.doc.media.values().next().unwrap()).unwrap().to_rgba8();
+    assert_eq!(png.get_pixel(png.width() / 2, png.height() / 2).0, [200, 20, 20, 255]);
+}
+
+/// The list labels of the body's paragraphs, in order ("" for a paragraph without one).
+fn list_labels(s: &Session) -> Vec<String> {
+    let mut c = wordcraft_doc::numbering::Counters::default();
+    let mut out = Vec::new();
+    for b in &s.doc.body {
+        if let wordcraft_doc::Block::Para(p) = &**b {
+            let n = p.props.numbering.or_else(|| s.doc.styles.resolve_para(&p.props).numbering).filter(|n| n.num != 0);
+            out.push(n.and_then(|n| c.next_label(&s.doc.numbering, n.num, n.level)).map(|(l, _)| l).unwrap_or_default());
+        }
+    }
+    out
+}
+
+#[test]
+fn a_multilevel_list_pasted_into_another_window_keeps_its_numbers() {
+    // Owner, 2026-12-02: a multilevel list copied from one KhianKrub document and pasted into
+    // another (another window, so only the system clipboard's text and HTML reach it) came out as
+    // plain Normal paragraphs. The copy now carries its lists and styles.
+    let mut s = s();
+    run(&mut s, "document.setText", json!({"text": "One\nIntro text\nOne.one\nOne.two\nTwo\nTwo.one"}));
+    run(&mut s, "select.all", json!({}));
+    run(&mut s, "para.multilevel", json!({}));
+    let num = s.doc.para_at(&Pos::body(0, 0)).unwrap().props.numbering.unwrap().num;
+    for (i, level) in [(1, None), (2, Some(1)), (3, Some(1)), (5, Some(1))] {
+        let p = s.doc.para_mut(StoryRef::Body, &wordcraft_doc::Path(vec![i])).unwrap();
+        p.props.numbering = level.map(|level| wordcraft_doc::props::NumRef { num, level });
+        p.props.style = Some("ListParagraph".into());
+        p.touch();
+    }
+    let want = list_labels(&s);
+    assert_eq!(want, vec!["1.", "", "1.1.", "1.2.", "2.", "2.1."]);
+    run(&mut s, "select.all", json!({}));
+    let r = run(&mut s, "edit.copy", json!({}));
+    let (clip, html) = (r["text"].as_str().unwrap().to_string(), r["html"].as_str().unwrap().to_string());
+    assert!(html.contains("<ol>"), "other programs get the list as a list: {html}");
+
+    // Another window: a new session with a list of its own already, so ids would collide.
+    let mut t = Session::new(wordcraft_doc::Document::new());
+    run(&mut t, "document.setText", json!({"text": "Mine\n"}));
+    run(&mut t, "para.numbering", json!({}));
+    run(&mut t, "caret.docEnd", json!({}));
+    run(&mut t, "edit.paste", json!({"text": clip, "html": html}));
+    let got = list_labels(&t);
+    assert_eq!(got.get(1..).map(<[String]>::to_vec), Some(want.clone()), "{got:?} {}", text(&t));
+    let style = t.doc.para_at(&Pos::body(3, 0)).unwrap().props.style.clone();
+    assert_eq!(style.as_deref(), Some("ListParagraph"));
+    assert_eq!(list_labels(&t).first().map(String::as_str), Some("1."), "the window's own list is untouched");
+
+    // HTML from elsewhere still pastes as HTML.
+    let mut u = Session::new(wordcraft_doc::Document::new());
+    run(&mut u, "edit.paste", json!({"text": "a", "html": "<p>a <b>b</b></p><!--KhianKrubClip1:@@@-->"}));
+    assert!(text(&u).starts_with("a b"), "{}", text(&u));
+}
+
+#[test]
+fn a_picture_copied_alone_pastes_in_another_window() {
+    // Owner, 2026-12-04: a picture copied alone from one KhianKrub document didn't paste into
+    // another. Its copy has no text; the HTML carries it, marked as a KhianKrub copy even when it
+    // is too large to carry as itself (pasted from the HTML's picture then).
+    for side in [8u32, 1300] {
+        let mut x: u32 = 1;
+        let px = image::RgbaImage::from_fn(side, side, |_, _| {
+            x ^= x << 13;
+            x ^= x >> 17;
+            x ^= x << 5;
+            image::Rgba(x.to_le_bytes())
+        });
+        let mut png = Vec::new();
+        px.write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png).unwrap();
+        let mut s = s();
+        run(&mut s, "insert.picture", json!({"data": crate::cmd::insert::base64_encode(&png)}));
+        run(&mut s, "select.all", json!({}));
+        let r = run(&mut s, "edit.copy", json!({}));
+        assert_eq!(r["text"], "");
+        let html = r["html"].as_str().unwrap().to_string();
+        assert!(crate::cmd::paste::is_clip_html(&html), "{side}");
+        let mut t = Session::new(wordcraft_doc::Document::new());
+        run(&mut t, "edit.paste", json!({"html": html}));
+        assert_eq!(t.doc.media.len(), 1, "{side}: the picture pasted");
+        assert_eq!(t.doc.media.values().next().map(|d| d.len()), Some(png.len()), "{side}: as it was");
+    }
+}
+
+#[test]
+fn paragraphs_pasted_into_an_empty_formatted_paragraph_keep_their_list() {
+    // Owner, 2026-12-02: pasted into a new KhianKrub document (its empty paragraph has the Thai
+    // defaults), the first list item came without its number: it took the empty paragraph's
+    // formatting. Whole paragraphs pasted at the start of a paragraph keep their own, as in Word.
+    let mut s = s();
+    run(&mut s, "document.setText", json!({"text": "One\nTwo\nThree"}));
+    run(&mut s, "select.all", json!({}));
+    run(&mut s, "para.multilevel", json!({}));
+    let want = list_labels(&s);
+    run(&mut s, "select.all", json!({}));
+    let r = run(&mut s, "edit.copy", json!({}));
+    let (clip, html) = (r["text"].as_str().unwrap().to_string(), r["html"].as_str().unwrap().to_string());
+    let mut t = Session::new(wordcraft_doc::Document::new());
+    run(&mut t, "para.alignCenter", json!({}));
+    run(&mut t, "edit.paste", json!({"text": clip, "html": html}));
+    assert_eq!(list_labels(&t).get(..3).map(<[String]>::to_vec), Some(want), "{:?}", list_labels(&t));
+
+    // Pasted after text, the first paragraph joins it and takes its formatting.
+    let mut u = Session::new(wordcraft_doc::Document::new());
+    run(&mut u, "para.alignCenter", json!({}));
+    run(&mut u, "text.insert", json!({"text": "Lead "}));
+    run(&mut u, "edit.paste", json!({"text": clip, "html": html}));
+    assert_eq!(list_labels(&u).first().map(String::as_str), Some(""), "{:?}", list_labels(&u));
+}
+
+/// SAVEDIR.2: File › Options › Save's folder for new documents is checked, saved, reported and
+/// forgotten with `auto`.
+#[test]
+fn save_folder_option_is_checked_saved_and_reported() {
+    let dir = std::env::temp_dir().join(format!("wc-engine-save-folder-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut s = s();
+    assert!(s.run("file.options", &json!({"saveFolder": dir.join("missing").to_string_lossy()})).is_err());
+    assert!(s.run("file.options", &json!({"saveFolder": "relative/folder"})).is_err());
+    assert!(s.run("file.options", &json!({"saveFolder": 3})).is_err());
+    assert_eq!(s.prefs.save_folder, None, "a refused folder changes nothing");
+    let r = run(&mut s, "file.options", json!({"saveFolder": dir.to_string_lossy()}));
+    assert_eq!(s.prefs.save_folder.as_deref(), Some(dir.to_string_lossy().as_ref()));
+    assert_eq!(r["saveFolder"], json!(dir.to_string_lossy()));
+    let r = run(&mut s, "file.options", json!({"saveFolder": "auto"}));
+    assert_eq!(s.prefs.save_folder, None);
+    assert!(r["saveFolder"].is_null());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A table of contents from Word (a range field, as in the RMUTK report template) counts as the
+/// table of contents for the gold frame and the context menu (owner, 2026-12-15), and Remove
+/// Table of Contents takes all of it out.
+#[test]
+fn a_word_toc_range_is_the_table_of_contents() {
+    use crate::cmd::references::{caret_in_toc, toc_blocks, toc_range};
+    let mut s = crate::Session::new(crate::sample::docx_template("rmutk-project").unwrap());
+    assert!(toc_range(&s).is_none(), "the template's TOC is a range field");
+    let (start, end) = toc_blocks(&s).expect("the range TOC is found");
+    let entry = (start..=end).find(|i| text_of(&s, *i).starts_with("ABSTRACT")).expect("an entry");
+    assert!(end > entry, "the table runs past its first entries: {start}..={end}");
+    run(&mut s, "caret.set", json!({"pos": Pos::body(entry, 2)}));
+    assert!(caret_in_toc(&s), "the caret in an entry is in the table");
+    run(&mut s, "caret.set", json!({"pos": Pos::body(end + 1, 0)}));
+    assert!(!caret_in_toc(&s), "the paragraph after the table is not");
+    run(&mut s, "caret.set", json!({"pos": Pos::body(entry, 2)}));
+    run(&mut s, "references.removeToc", json!({}));
+    assert!(toc_blocks(&s).is_none(), "the table is gone");
+    assert!(!text(&s).contains("ABSTRACT\t"), "no entry is left");
+}
+
+/// UP.1230 (upstream WordCraft #10071): a save to a format that can't be encrypted is refused while
+/// the document has a password, instead of writing it in the clear and dropping the changes mark.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_save_that_cannot_keep_the_password_writes_nothing() {
+    let dir = scratch_dir("password-plain-save");
+    let mut a = s();
+    run(&mut a, "document.setText", json!({"text": "Confidential memo"}));
+    run(&mut a, "file.encrypt", json!({"password": "fixture-memo"}));
+    for name in ["memo.rtf", "memo.odt", "memo.txt"] {
+        let target = dir.join(name);
+        for command in ["file.save", "file.saveAs"] {
+            let r = a.run(command, &json!({"path": target.to_string_lossy()}));
+            assert!(matches!(&r, Err(crate::CmdError::Params(m)) if m.contains("password")), "{name}: {r:?}");
+            assert!(!target.exists(), "{name} was written in the clear");
+            assert!(a.path.is_none() && a.dirty && a.password.is_some(), "{name}");
+        }
+    }
+    let docx = dir.join("memo.docx");
+    assert_eq!(run(&mut a, "file.save", json!({"path": docx.to_string_lossy()}))["encrypted"], true);
+    // A caller that asks for an unprotected file (the CLI's convert) gets one.
+    let plain = dir.join("plain.txt");
+    run(&mut a, "file.save", json!({"path": plain.to_string_lossy(), "unprotected": true}));
+    assert!(std::fs::read_to_string(&plain).unwrap().contains("Confidential memo"));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// UP.1230 (upstream WordCraft #11788): Finish & Merge to a file keeps the document's password, and
+/// refuses a format that can't.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_merge_to_a_file_keeps_the_password() {
+    let dir = scratch_dir("password-merge");
+    let mut a = s();
+    run(&mut a, "document.setText", json!({"text": "Secret"}));
+    run(&mut a, "mailings.recipients", json!({"rows": [{"Name": "Ada"}]}));
+    run(&mut a, "file.encrypt", json!({"password": "fixture-pw"}));
+    for name in ["merge.rtf", "merge.txt"] {
+        let path = dir.join(name);
+        assert!(a.run("mailings.finish", &json!({"path": path.to_string_lossy()})).is_err(), "{name}");
+        assert!(!path.exists(), "{name} was written");
+    }
+    let path = dir.join("merge.docx");
+    run(&mut a, "mailings.finish", json!({"path": path.to_string_lossy()}));
+    let (doc, encrypted) = crate::io::open_path_with(&path, Some("fixture-pw")).unwrap();
+    assert!(encrypted && doc.plain_text(StoryRef::Body).contains("Secret"));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// UP.1230 (upstream WordCraft #9804): AutoSave's save (`ifUnchanged`) leaves the document's own
+/// file alone once another program has changed or removed it. The user's own save still writes it.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn an_if_unchanged_save_leaves_a_file_another_program_changed() {
+    let dir = scratch_dir("autosave-changed");
+    let path = dir.join("shared.docx");
+    let p = path.to_string_lossy().to_string();
+    let theirs = crate::io::save_bytes("shared.docx", &wordcraft_doc::Document::from_text("Theirs, newer")).unwrap();
+    let ahead = std::cell::Cell::new(10u64);
+    let write_theirs = || {
+        std::fs::write(&path, &theirs).unwrap();
+        ahead.set(ahead.get() + 10);
+        let later = std::time::SystemTime::now() + std::time::Duration::from_secs(ahead.get());
+        std::fs::File::options().write(true).open(&path).unwrap().set_modified(later).unwrap();
+    };
+    let mut a = s();
+    run(&mut a, "file.save", json!({"path": p}));
+    run(&mut a, "text.insert", json!({"text": "more "}));
+    run(&mut a, "file.save", json!({"ifUnchanged": true}));
+    assert!(!a.dirty);
+
+    write_theirs();
+    run(&mut a, "text.insert", json!({"text": "again "}));
+    let e = a.run("file.save", &json!({"ifUnchanged": true})).unwrap_err().to_string();
+    assert!(e.contains("shared.docx") && crate::io::is_changed_on_disk(&e), "{e}");
+    assert_eq!(std::fs::read(&path).unwrap(), theirs, "their version stays");
+    assert!(a.dirty);
+    std::fs::remove_file(&path).unwrap();
+    assert!(a.run("file.save", &json!({"ifUnchanged": true})).is_err());
+    assert!(!path.exists(), "a removed file isn't written back");
+
+    write_theirs();
+    run(&mut a, "file.save", json!({}));
+    assert_ne!(std::fs::read(&path).unwrap(), theirs);
+    run(&mut a, "text.insert", json!({"text": "on "}));
+    run(&mut a, "file.save", json!({"ifUnchanged": true}));
+
+    // Opened from the file, then renamed after another program changed it: still theirs.
+    let mut o = s();
+    run(&mut o, "file.open", json!({"path": p}));
+    write_theirs();
+    run(&mut o, "text.insert", json!({"text": "edit "}));
+    assert!(o.run("file.save", &json!({"ifUnchanged": true})).is_err());
+    run(&mut o, "file.rename", json!({"name": "renamed"}));
+    assert!(o.run("file.save", &json!({"ifUnchanged": true})).is_err());
+    assert_eq!(std::fs::read(dir.join("renamed.docx")).unwrap(), theirs);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The check a conditional save makes once its new bytes are ready, just before they replace the
+/// file; the stamp it returns is the written file's.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_checked_save_writes_only_over_the_file_it_expects() {
+    let dir = scratch_dir("autosave-checked");
+    let path = dir.join("shared.docx");
+    std::fs::write(&path, b"first").unwrap();
+    let first = crate::io::file_stamp(&path).unwrap();
+    std::fs::write(&path, b"theirs, newer").unwrap();
+    let (doc, opts) = (wordcraft_doc::Document::from_text("Mine"), crate::io::ExportOptions::default());
+    let e = crate::io::save_path_checked(&path, &doc, None, &opts, Some(first)).unwrap_err();
+    assert!(crate::io::is_changed_on_disk(&e), "{e}");
+    assert_eq!(std::fs::read(&path).unwrap(), b"theirs, newer");
+    assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1, "no temporary file is left");
+    let now = crate::io::file_stamp(&path);
+    let stamp = crate::io::save_path_checked(&path, &doc, None, &opts, now).unwrap();
+    assert_eq!(crate::io::file_stamp(&path), Some(stamp));
+    let _ = std::fs::remove_dir_all(&dir);
 }

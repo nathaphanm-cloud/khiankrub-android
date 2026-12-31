@@ -70,7 +70,7 @@ impl Target {
 
 /// Word's tab letters, as Word for Windows shows them after Alt (File F, Design G, References S,
 /// Review R, View W, Help Y). File opens the Backstage.
-const TAB_LETTERS: [(&str, &str); 11] = [
+const TAB_LETTERS: [(&str, &str); 10] = [
     ("File", "F"),
     ("Home", "H"),
     ("Insert", "N"),
@@ -81,7 +81,6 @@ const TAB_LETTERS: [(&str, &str); 11] = [
     ("Mailings", "M"),
     ("Review", "R"),
     ("View", "W"),
-    ("Help", "Y"),
 ];
 
 /// Word's contextual table tabs take two letters (Alt, J, T and Alt, J, L), shown in a table.
@@ -194,6 +193,7 @@ fn controls(tab: &str) -> Vec<Control> {
             c("Diagram", "insert.smartArt"),
             c("Chart", "insert.chart"),
             d("Link", "link"),
+            c("QR Code", "ui.qrCode"),
             d("Bookmark", "bookmark"),
             c("Cross-reference", "insert.crossReference"),
             c("Comment", "review.newComment"),
@@ -201,6 +201,7 @@ fn controls(tab: &str) -> Vec<Control> {
             m("Footer", "insert.footer"),
             m("Page Number", "insert.pageNumber"),
             c("Text Box", "insert.textBox"),
+            c("Stamp", "ui.stampPane"),
             c("Quick Parts", "insert.quickParts"),
             m("WordArt", "insert.wordArt"),
             c("Drop Cap", "insert.dropCap"),
@@ -239,6 +240,7 @@ fn controls(tab: &str) -> Vec<Control> {
             m("Margins", "layout.margins"),
             m("Orientation", "layout.orientation"),
             m("Size", "layout.size"),
+            c("Rotate This Page", "ui.rotatePage"),
             m("Columns", "layout.columns"),
             m("Breaks", "layout.break"),
             m("Line Numbers", "layout.lineNumbers"),
@@ -247,7 +249,7 @@ fn controls(tab: &str) -> Vec<Control> {
             c("Wrap Text", "arrange.wrap"),
             c("Bring Forward", "arrange.bringForward"),
             c("Send Backward", "arrange.sendBackward"),
-            c("Selection Pane", "arrange.selectionPane"),
+            c("Selection Pane", "ui.selectionPane"),
             c("Align", "arrange.align"),
             c("Group", "arrange.group"),
             c("Rotate", "arrange.rotate"),
@@ -291,6 +293,7 @@ fn controls(tab: &str) -> Vec<Control> {
             c("Find Recipient", "mailings.findRecipient"),
             c("Check for Errors", "mailings.checkErrors"),
             c("Finish & Merge", "mailings.finish"),
+            c("Back to Template", "mailings.backToTemplate"),
         ],
         "Review" => vec![
             c("Spelling & Grammar", "review.spelling"),
@@ -329,6 +332,7 @@ fn controls(tab: &str) -> Vec<Control> {
             c("100%", "view.zoom100"),
             c("One Page", "view.onePage"),
             c("Multiple Pages", "view.multiplePages"),
+            c("Facing Pages with Cover", "view.bookPages"),
             c("Page Width", "view.pageWidth"),
             c("Switch Modes", "view.darkMode"),
             c("New Window", "view.newWindow"),
@@ -336,7 +340,6 @@ fn controls(tab: &str) -> Vec<Control> {
             c("Split", "view.split"),
             c("Full Screen", "view.fullScreen"),
         ],
-        "Help" => vec![d("Help", "about"), d("Commands", "commands")],
         "Table Design" => {
             vec![m("Shading", "table.shading"), m("Borders", "table.borders"), c("Border Painter", "table.borderPainter")]
         }
@@ -908,7 +911,6 @@ mod tests {
         assert_eq!(tab_letter("Mailings"), "M");
         assert_eq!(tab_letter("Review"), "R");
         assert_eq!(tab_letter("View"), "W");
-        assert_eq!(tab_letter("Help"), "Y");
         assert_eq!(tab_letter("Table Design"), "JT");
         assert_eq!(tab_letter("Table Layout"), "JL");
     }
@@ -1030,11 +1032,11 @@ mod tests {
         assert_eq!(a.ui.keytips, Phase::Commands);
         assert!(handle_key(&mut a, egui::Key::F));
         assert_eq!(a.ui.keytips, Phase::Off);
-        // Alt, F: the Backstage, and keytips end.
+        // Alt, F: File's menu, and keytips end.
         a.ui.backstage = false;
         activate(&mut a);
         assert!(handle_key(&mut a, egui::Key::F));
-        assert!(a.ui.backstage, "Alt, F opens File");
+        assert!(a.file_panel.take_menu_asked(), "Alt, F opens File");
         assert_eq!(a.ui.keytips, Phase::Off);
         // Alt, W: View; Alt, R: Review (Word's letters, not V and S).
         a.ui.backstage = false;

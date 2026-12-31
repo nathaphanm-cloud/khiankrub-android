@@ -144,6 +144,7 @@ internal fun TableToolsSheet(
     onDistributeCols: () -> Unit,
     onDistributeRows: () -> Unit,
     onSetColumnWidthPt: (widthPt: Float) -> Unit,
+    onSetCellMargins: (topPt: Float, leftPt: Float, bottomPt: Float, rightPt: Float) -> Unit,
     onToggleRepeatHeader: (Boolean) -> Unit,
     onSortTable: (descending: Boolean) -> Unit,
     onConvertTableToText: () -> Unit,
@@ -294,6 +295,7 @@ internal fun TableToolsSheet(
                     onDistributeCols = onDistributeCols,
                     onDistributeRows = onDistributeRows,
                     onSetColumnWidthPt = onSetColumnWidthPt,
+                    onSetCellMargins = onSetCellMargins,
                     onToggleRepeatHeader = onToggleRepeatHeader,
                     onSortTable = onSortTable,
                     onConvertTableToText = onConvertTableToText,
@@ -669,6 +671,7 @@ private fun TableLayoutSizeTab(
     onDistributeCols: () -> Unit,
     onDistributeRows: () -> Unit,
     onSetColumnWidthPt: (Float) -> Unit,
+    onSetCellMargins: (topPt: Float, leftPt: Float, bottomPt: Float, rightPt: Float) -> Unit,
     onToggleRepeatHeader: (Boolean) -> Unit,
     onSortTable: (Boolean) -> Unit,
     onConvertTableToText: () -> Unit,
@@ -793,6 +796,15 @@ private fun TableLayoutSizeTab(
                     }
                 }
             }
+        }
+
+        // Cell Margins (padding inside cells)
+        Text("ระยะขอบภายในเซลล์ (Cell Margins)", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            TableActionChip("แคบ (2 pt)", Modifier.weight(1f)) { onSetCellMargins(2f, 2f, 2f, 2f) }
+            TableActionChip("มาตรฐาน Word", Modifier.weight(1f)) { onSetCellMargins(0f, 5.4f, 0f, 5.4f) }
+            TableActionChip("โปร่ง (4/8 pt)", Modifier.weight(1f)) { onSetCellMargins(4f, 8f, 4f, 8f) }
+            TableActionChip("กว้าง (6/10 pt)", Modifier.weight(1f)) { onSetCellMargins(6f, 10f, 6f, 10f) }
         }
     }
 

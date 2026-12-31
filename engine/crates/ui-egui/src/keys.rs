@@ -119,6 +119,9 @@ fn ui_shortcut(key: Key, m: Modifiers) -> Option<(&'static str, Value)> {
 
 /// Find and run the command bound to this key. Returns true if handled.
 fn dispatch(app: &mut WordApp, key: Key, m: Modifiers) -> bool {
+    if browser_clipboard_key(app, key, m) {
+        return false;
+    }
     if let Some((id, params)) = ui_shortcut(key, m) {
         let _ = app.run(id, params);
         return true;
@@ -138,6 +141,17 @@ fn dispatch(app: &mut WordApp, key: Key, m: Modifiers) -> bool {
         return true;
     }
     false
+}
+
+/// Web: Ctrl/⌘ + C, X or V, which reach the app as the browser's copy, cut and paste events
+/// (`Event::Copy`, `Event::Cut`, `Event::Paste`). Running them from the key press as well read the
+/// clipboard a second time and sometimes pasted twice (owner, 2026-12-02). The web is the host
+/// that reads the clipboard asynchronously.
+///
+/// Every Mod+V combination counts (Mod+Alt+V, Mod+Shift+V…): the browser sends its paste event
+/// for them too, which runs the keymap's command for the keys ([`run_paste_event`]).
+fn browser_clipboard_key(app: &WordApp, key: Key, m: Modifiers) -> bool {
+    app.services.read_clipboard_async.is_some() && m.command && (key == Key::V || (!m.shift && !m.alt && matches!(key, Key::C | Key::X)))
 }
 
 /// Web: whether the browser's own action for this key press is cancelled because it is one of
@@ -213,16 +227,33 @@ fn equation_key(app: &mut WordApp, key: Key, m: Modifiers) -> bool {
     true
 }
 
-/// Whether releasing `key` with `modifiers` is the plain Paste shortcut (Mod+V or the Paste
-/// key) — not Mod+Shift+V (Paste Formatting) or Mod+Alt+V (Paste Special) — so a clipboard
-/// picture may be pasted on it (#45).
-fn is_paste_release(key: Key, modifiers: egui::Modifiers) -> bool {
-    (modifiers.command || key == Key::Paste) && !modifiers.alt && !modifiers.shift
+/// The command V pressed with `m` runs as a paste: what the keymap gives the keys, so a key moved
+/// in Customize Keyboard runs its new command, and only that one (a ⌘⌥V given to Keep Text Only
+/// pasted twice, as Paste Special too: user report, 2026-12-03). The Paste key is Paste. `None`
+/// for other keys, and when no command has the keys.
+pub(crate) fn paste_key_command(app: &WordApp, key: Key, m: Modifiers) -> Option<&'static str> {
+    match key {
+        Key::Paste => Some("edit.paste"),
+        Key::V if m.command => app.session.keymap.resolve(&app.session.registry, &combo(m, "V", true)).map(|s| s.id),
+        _ => None,
+    }
 }
 
-/// Whether releasing `key` with `modifiers` is Mod+Alt+V (Paste Special).
-fn is_paste_special_release(key: Key, modifiers: egui::Modifiers) -> bool {
-    key == Key::V && modifiers.command && modifiers.alt && !modifiers.shift
+/// Run the command a paste event's keys give (see [`paste_key_command`]): a paste command with
+/// the event's text, another command (Paste Formatting, or whatever the person put on the keys)
+/// as its key would.
+/// A paste with no Mod held (the Paste key, Shift+Insert, the menu's Paste clicked) is Paste.
+fn run_paste_event(app: &mut WordApp, m: Modifiers, text: String) {
+    let id = if m.command { paste_key_command(app, Key::V, m) } else { Some("edit.paste") };
+    let Some(id) = id else { return };
+    let params = if crate::system_clipboard::is_paste(id) { json!({"text": text}) } else { json!({}) };
+    let _ = app.run(id, params);
+}
+
+/// The paste command to run when V is released with no paste event before it (no text on the
+/// clipboard): Paste or Paste Special, which take the clipboard's picture (#45, #687, #833).
+fn picture_paste_on_release(app: &WordApp, key: Key, m: Modifiers) -> Option<&'static str> {
+    paste_key_command(app, key, m).filter(|id| matches!(*id, "edit.paste" | "edit.pasteSpecial"))
 }
 
 /// Events for the focused canvas: text, editing keys, clipboard, IME. While keytips are showing
@@ -231,6 +262,7 @@ pub fn canvas_events(app: &mut WordApp, ctx: &egui::Context) {
     if app.ui.keytips != crate::keytips::Phase::Off {
         return;
     }
+    crate::rotate_page::keys(app, ctx);
     let events = ctx.input(|i| i.events.clone());
     if app.session.view.read_mode {
         // Read Mode is for navigation and selection, not typing into the document. The ribbon's
@@ -283,8 +315,8 @@ pub fn canvas_events(app: &mut WordApp, ctx: &egui::Context) {
         }
         if let egui::Event::Paste(t) = &e {
             app.canvas.pasted = true;
-            // Copied picture files arrive as their paths: insert the pictures (#45).
-            if app.session.math.is_none() && !ctx.input(|i| i.modifiers.alt) && crate::paste_picture::paste_named_files(app, t) {
+            // Copied picture files arrive as their paths or names: insert the pictures (#45).
+            if app.session.math.is_none() && !ctx.input(|i| i.modifiers.alt) && crate::paste_picture::paste_named_files(app, t).is_some() {
                 continue;
             }
         }
@@ -292,15 +324,15 @@ pub fn canvas_events(app: &mut WordApp, ctx: &egui::Context) {
         // release; paste the clipboard's picture then (#45). A paste event before the release
         // means it was text. (The web reads pasted pictures itself.)
         if let egui::Event::Key { key: key @ (Key::V | Key::Paste), pressed: false, modifiers, .. } = &e {
-            let paste_keys = is_paste_release(*key, *modifiers);
+            // Paste Special (Mod+Alt+V) with no text on the clipboard still opens, listing what is
+            // there (a picture) or saying what it holds (#687, #833).
             let pasted = std::mem::take(&mut app.canvas.pasted);
-            if !pasted && paste_keys && app.session.math.is_none() && app.services.clipboard_picture.is_some() {
-                let _ = app.run("edit.paste", json!({}));
-            }
-            // Mod+Alt+V with no text on the clipboard: Paste Special still opens, listing what
-            // is there (a picture) or saying what it holds (#687, #833).
-            if !pasted && is_paste_special_release(*key, *modifiers) && app.session.math.is_none() && app.services.clipboard_picture.is_some() {
-                let _ = app.run("edit.pasteSpecial", json!({}));
+            if !pasted
+                && app.session.math.is_none()
+                && app.services.clipboard_picture.is_some()
+                && let Some(id) = picture_paste_on_release(app, *key, *modifiers)
+            {
+                let _ = app.run(id, json!({}));
             }
             continue;
         }
@@ -345,18 +377,16 @@ pub fn canvas_events(app: &mut WordApp, ctx: &egui::Context) {
             egui::Event::Ime(egui::ImeEvent::Commit(text)) => {
                 app.canvas.ime_preedit.clear();
                 if !text.is_empty() {
+                    // Typing with a shape or text box selected types into it.
+                    crate::objects::enter_text_box(app);
                     let _ = app.run("text.insert", json!({"text": text}));
                 }
             }
             egui::Event::Paste(t) => {
-                // Mod+Alt+V arrives as a paste too (the shell reads the clipboard): Paste Special.
+                // Every Mod+V combination arrives as a paste (the shell reads the clipboard), with
+                // no key press: its command is the keymap's for the keys held.
                 let m = ctx.input(|i| i.modifiers);
-                let id = match (m.alt, m.shift) {
-                    (true, true) => "edit.pasteText",
-                    (true, false) => "edit.pasteSpecial",
-                    _ => "edit.paste",
-                };
-                let _ = app.run(id, json!({"text": t}));
+                run_paste_event(app, m, t);
             }
             egui::Event::Copy | egui::Event::Cut => {
                 let id = if matches!(e, egui::Event::Cut) { "edit.cut" } else { "edit.copy" };
@@ -598,8 +628,10 @@ pub fn global_shortcuts(app: &mut WordApp, ctx: &egui::Context) {
     }
     let events = ctx.input(|i| i.events.clone());
     // A Mod+key press this frame, which runs its command itself (below).
-    let pressed =
-        |k: Key| events.iter().any(|e| matches!(e, egui::Event::Key { key, pressed: true, modifiers, .. } if *key == k && modifiers.command));
+    // (On the web plain Ctrl/⌘ + C, X, V run nothing themselves: the events do, [`browser_clipboard_key`].)
+    let pressed = |k: Key| {
+        events.iter().any(|e| matches!(e, egui::Event::Key { key, pressed: true, modifiers, .. } if *key == k && modifiers.command && !browser_clipboard_key(app, k, *modifiers)))
+    };
     let (copy_key, cut_key, paste_key) = (pressed(Key::C), pressed(Key::X), pressed(Key::V));
     for e in events.iter().cloned() {
         match e {
@@ -622,12 +654,7 @@ pub fn global_shortcuts(app: &mut WordApp, ctx: &egui::Context) {
             }
             egui::Event::Paste(t) if !paste_key => {
                 let m = ctx.input(|i| i.modifiers);
-                let id = match (m.alt, m.shift) {
-                    (true, true) => "edit.pasteText",
-                    (true, false) => "edit.pasteSpecial",
-                    _ => "edit.paste",
-                };
-                let _ = app.run(id, json!({"text": t}));
+                run_paste_event(app, m, t);
             }
             _ => {}
         }
@@ -728,6 +755,45 @@ mod tests {
         assert!(body(&h).trim().is_empty(), "cut: {:?}", body(&h));
     }
 
+    /// Web (owner, 2026-12-02): ⌘V pasted twice now and then. The browser's paste event pastes;
+    /// the key press read the clipboard again on its own, and pasted too when that read came back
+    /// before the first paste moved the caret.
+    #[test]
+    fn a_web_paste_key_pastes_once() {
+        use egui::Event;
+        let services = crate::Services {
+            read_clipboard_async: Some(Box::new(|| {
+                let (tx, rx) = std::sync::mpsc::channel();
+                let _ = tx.send(Ok(json!({"text": "x"})));
+                rx
+            })),
+            ..Default::default()
+        };
+        let a = WordApp::new(wordcraft_engine::Session::new(wordcraft_doc::Document::from_text("ab")), services);
+        let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(1440.0, 900.0)).build_ui_state(
+            |ui, app: &mut WordApp| {
+                let ctx = ui.ctx().clone();
+                app.logic(&ctx);
+                app.ui(ui);
+            },
+            a,
+        );
+        h.run_steps(4);
+        let body = |h: &egui_kittest::Harness<WordApp>| h.state().session.doc.plain_text(wordcraft_doc::StoryRef::Body);
+        let cmd = Modifiers { mac_cmd: true, command: true, ..Default::default() };
+        for focused in [true, false] {
+            h.state_mut().run("caret.docEnd", json!({})).unwrap();
+            h.state_mut().canvas.want_focus = focused;
+            h.run_steps(2);
+            let before = body(&h).trim_end().to_string();
+            h.event(Event::Key { key: Key::V, physical_key: Some(Key::V), pressed: true, repeat: false, modifiers: cmd });
+            h.event(Event::Paste("x".into()));
+            h.run_steps(3);
+            assert_eq!(body(&h).trim_end(), format!("{before}x"), "focused: {focused}");
+            assert!(h.state().pending_clipboard.is_none());
+        }
+    }
+
     #[test]
     fn shift_backspace_still_erases() {
         assert_eq!(shift_variant_params("text.backspace"), Some(json!({})));
@@ -761,15 +827,46 @@ mod tests {
     }
 
     #[test]
-    fn only_plain_paste_releases_paste_a_clipboard_picture() {
+    fn only_paste_and_paste_special_keys_paste_a_clipboard_picture_on_release() {
+        let a = WordApp::new(wordcraft_engine::Session::new(wordcraft_doc::Document::new()), crate::Services::default());
         let m = |command, shift, alt| egui::Modifiers { command, shift, alt, ..Default::default() };
-        assert!(is_paste_release(Key::V, m(true, false, false)), "Mod+V");
-        assert!(is_paste_release(Key::Paste, m(false, false, false)), "the Paste key");
-        assert!(!is_paste_release(Key::V, m(true, true, false)), "Mod+Shift+V is Paste Formatting");
-        assert!(!is_paste_release(Key::V, m(true, false, true)), "Mod+Alt+V is Paste Special");
-        assert!(!is_paste_release(Key::V, m(false, false, false)), "a plain V");
-        assert!(is_paste_special_release(Key::V, m(true, false, true)), "Mod+Alt+V opens Paste Special");
-        assert!(!is_paste_special_release(Key::V, m(true, true, true)) && !is_paste_special_release(Key::V, m(true, false, false)));
+        let on_release = |key, m| picture_paste_on_release(&a, key, m);
+        assert_eq!(on_release(Key::V, m(true, false, false)), Some("edit.paste"), "Mod+V");
+        assert_eq!(on_release(Key::Paste, m(false, false, false)), Some("edit.paste"), "the Paste key");
+        assert_eq!(on_release(Key::V, m(true, true, false)), None, "Mod+Shift+V keeps text only");
+        assert_eq!(on_release(Key::V, m(true, false, true)), Some("edit.pasteSpecial"), "Mod+Alt+V opens Paste Special");
+        assert_eq!(on_release(Key::V, m(true, true, true)), None, "Mod+Alt+Shift+V is Paste Formatting");
+        assert_eq!(on_release(Key::V, m(false, false, false)), None, "a plain V");
+    }
+
+    /// User report (macOS, 2026-12-03): Keep Text Only moved to ⌘⌥V in Customize Keyboard pasted
+    /// twice, since ⌘⌥V still ran Paste Special as well. A paste's keys now run the keymap's
+    /// command for them, once.
+    #[test]
+    fn a_paste_runs_the_command_the_person_put_on_its_keys() {
+        let mut a = WordApp::new(wordcraft_engine::Session::new(wordcraft_doc::Document::new()), crate::Services::default());
+        let m = |shift, alt| egui::Modifiers { mac_cmd: true, command: true, shift, alt, ..Default::default() };
+        let text = |a: &WordApp| a.session.doc.para_at(&a.session.sel.focus.clone()).map(|p| p.text.clone()).unwrap_or_default();
+        // Built in: Mod+Alt+V asks Paste Special's question, Mod+Shift+V pastes the text.
+        run_paste_event(&mut a, m(false, true), "one".into());
+        assert!(matches!(a.dialog, Some(crate::dialogs::Dialog::PasteSpecial { .. })));
+        assert_eq!(text(&a), "");
+        a.dialog = None;
+        run_paste_event(&mut a, m(true, false), "one".into());
+        assert_eq!(text(&a), "one");
+        // Keep Text Only on Mod+Alt+V: it pastes once, and Paste Special doesn't open.
+        let reg = a.session.registry.clone();
+        a.session.keymap.assign(&reg, "edit.pasteText", "Mod+Alt+V").unwrap();
+        run_paste_event(&mut a, m(false, true), " two".into());
+        assert_eq!(text(&a), "one two");
+        assert!(a.dialog.is_none(), "Paste Special lost the key");
+        assert_eq!(picture_paste_on_release(&a, Key::V, m(false, true)), None);
+        // A key taken away pastes nothing; the Paste key and a paste without Mod still paste.
+        a.session.keymap.remove(&reg, "edit.pasteText", "Mod+Alt+V").unwrap();
+        run_paste_event(&mut a, m(false, true), " three".into());
+        assert_eq!(text(&a), "one two");
+        run_paste_event(&mut a, egui::Modifiers::NONE, " four".into());
+        assert_eq!(text(&a), "one two four");
     }
 
     #[test]

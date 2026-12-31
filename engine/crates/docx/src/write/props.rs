@@ -273,11 +273,13 @@ pub fn ppr_inner(w: &mut W, p: &ParaProps, framed: bool, num_change: Option<&Cha
     if let Some(s) = p.shading {
         w.empty("w:shd", &[("w:val", "clear"), ("w:color", "auto"), ("w:fill", &s.hex())]);
     }
+    // A right-margin stop has no position in Word: the paragraph's tab that reaches it is written
+    // as an alignment tab (`w:ptab`, see `story.rs`), which reads back as the stop.
     if let Some(tabs) = &p.tabs
-        && !tabs.is_empty()
+        && tabs.iter().any(|t| !t.is_margin())
     {
         w.open("w:tabs", &[]);
-        for t in tabs.iter().take(64) {
+        for t in tabs.iter().filter(|t| !t.is_margin()).take(64) {
             let val = match t.align {
                 TabAlign::Left => "left",
                 TabAlign::Center => "center",
@@ -285,10 +287,14 @@ pub fn ppr_inner(w: &mut W, p: &ParaProps, framed: bool, num_change: Option<&Cha
                 TabAlign::Decimal => "decimal",
                 TabAlign::Bar => "bar",
                 TabAlign::Clear => "clear",
+                TabAlign::RightMargin => continue,
             };
             let pos = twips(t.pos);
             match t.leader {
                 TabLeader::None => w.empty("w:tab", &[("w:val", val), ("w:pos", &pos)]),
+                // Word has no middle-line leader: hyphens look closest there, and `kk:leader`
+                // (ignored by Word) brings the line back in KhianKrub.
+                TabLeader::MiddleLine => w.empty("w:tab", &[("w:val", val), ("w:leader", "hyphen"), ("w:pos", &pos), ("kk:leader", "middleLine")]),
                 l => {
                     let lv = match l {
                         TabLeader::Dot => "dot",
@@ -479,6 +485,11 @@ fn tblpr_inner(w: &mut W, t: &TableProps) {
     }
     if let Some(d) = &t.description {
         w.val("w:tblDescription", d);
+    }
+    if t.continued_caption_disabled {
+        w.empty("w:krubNoContinuedCaption", &[]);
+    } else if let Some(s) = &t.continued_caption_suffix {
+        w.val("w:krubContinuedCaption", s);
     }
 }
 
