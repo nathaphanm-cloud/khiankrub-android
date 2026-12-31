@@ -3,9 +3,13 @@
 
 package app.khiankrub.android.ui
 
+import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -19,6 +23,7 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -35,13 +40,30 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 
+private const val NATHAPHAN_WEB_URL = "https://nathaphan.top"
+private const val NATHAPHAN_GITHUB_URL = "https://github.com/nathaphanm-cloud/khiankrub-android"
+private const val NATHAPHAN_EMAIL = "nathaphan.m@rmutsb.ac.th"
+private const val KRUBOFFICE_WEB_URL = "https://kruboffice.app"
+private const val KHIANKRUB_WEB_URL = "https://khiankrub.app"
+private const val CHANON_GITHUB_URL = "https://github.com/chanonss/kruboffice-desktop"
 private const val PRIVACY_POLICY_URL =
     "https://github.com/nathaphanm-cloud/khiankrub-android/blob/main/PRIVACY_POLICY.md"
 
-@OptIn(ExperimentalMaterial3Api::class)
+private fun openExternalUrl(context: Context, url: String) {
+    runCatching {
+        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun LicensesScreen(onBack: () -> Unit) {
     val context = LocalContext.current
+    val versionName = remember(context) {
+        runCatching {
+            context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "0.21.1"
+        }.getOrDefault("0.21.1")
+    }
     val noticeText = remember(context) {
         runCatching { context.assets.open("notices/NOTICE.txt").bufferedReader().use { it.readText() } }
             .getOrDefault("Apache License 2.0")
@@ -54,7 +76,7 @@ fun LicensesScreen(onBack: () -> Unit) {
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text("เกี่ยวกับ & ความเป็นส่วนตัว", color = Color.White) },
+                title = { Text("เกี่ยวกับ เครดิต & ความเป็นส่วนตัว", color = Color.White) },
                 navigationIcon = {
                     IconButton(onClick = onBack) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "กลับ", tint = Color.White)
@@ -71,6 +93,7 @@ fun LicensesScreen(onBack: () -> Unit) {
                 .verticalScroll(rememberScrollState())
                 .padding(16.dp)
         ) {
+            // 1. App Overview
             Card(
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
                 shape = RoundedCornerShape(12.dp),
@@ -78,13 +101,20 @@ fun LicensesScreen(onBack: () -> Unit) {
             ) {
                 Column(modifier = Modifier.padding(14.dp)) {
                     Text(
-                        text = "เขียนครับ สำหรับ Android (KhianKrub Android)",
+                        text = "เขียนครับ สำหรับ Android (KhianKrub for Android)",
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.Bold,
+                        color = KhianKrubColors.BandNavy,
                     )
-                    Spacer(Modifier.height(6.dp))
+                    Spacer(Modifier.height(4.dp))
                     Text(
-                        text = "ซอร์สโค้ดของแอป Android และตัวเชื่อมต่อ Rust FFI ใช้สัญญาอนุญาต Apache License 2.0 พัฒนาต่อยอดจากแกนหลักของ KhianKrub (chanonss/kruboffice-desktop) และ WordCraft (storytold/wordcraft) ซึ่งเผยแพร่ภายใต้ MIT OR Apache-2.0",
+                        text = "รุ่น $versionName • โปรแกรมเอกสารภาษาไทยโอเพนซอร์สแบบออฟไลน์",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        text = "สร้าง อ่าน และแก้ไขไฟล์เอกสาร Word (.docx) ภาษาไทยบน Android โดยคงรูปแบบฟอนต์ ระยะบรรทัด และการจัดกระจายแบบไทยให้สอดคล้องกับ Microsoft Word บนคอมพิวเตอร์",
                         style = MaterialTheme.typography.bodySmall,
                     )
                 }
@@ -92,6 +122,121 @@ fun LicensesScreen(onBack: () -> Unit) {
 
             Spacer(Modifier.height(12.dp))
 
+            // 2. Developer & Credits (Android Port + Upstream Creator)
+            Card(
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Column(modifier = Modifier.padding(14.dp)) {
+                    Text(
+                        text = "ผู้พัฒนาและเครดิตโครงการ (About & Credits)",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = KhianKrubColors.BandNavy,
+                    )
+
+                    Spacer(Modifier.height(10.dp))
+
+                    // Android Port Developer — from nathaphan.top
+                    Text(
+                        text = "ผู้พัฒนาและพอร์ตเวอร์ชัน Android",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = KhianKrubColors.BandNavy,
+                    )
+                    Spacer(Modifier.height(3.dp))
+                    Text(
+                        text = "ผศ.ณัฐพันธ์ มีมุข (Asst. Prof. Nathaphan Meemuk)",
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.Bold,
+                    )
+                    Spacer(Modifier.height(3.dp))
+                    Text(
+                        text = "อาจารย์ประจำคณะบริหารธุรกิจและเทคโนโลยีสารสนเทศ มหาวิทยาลัยเทคโนโลยีราชมงคลสุวรรณภูมิ (RMUTSB) และนักศึกษาปริญญาเอก สาขาวิชาระบบสารสนเทศเพื่อการจัดการ (MIS) มหาวิทยาลัยเทคโนโลยีพระจอมเกล้าพระนครเหนือ (KMUTNB)\n" +
+                            "ความเชี่ยวชาญ: ระบบสารสนเทศเพื่อการจัดการ (MIS), Data Analytics, Cloud Computing และ IoT\n" +
+                            "ติดต่อ: $NATHAPHAN_EMAIL",
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        OutlinedButton(
+                            onClick = { openExternalUrl(context, NATHAPHAN_WEB_URL) },
+                            shape = RoundedCornerShape(10.dp),
+                        ) {
+                            Text("nathaphan.top")
+                        }
+                        OutlinedButton(
+                            onClick = { openExternalUrl(context, NATHAPHAN_GITHUB_URL) },
+                            shape = RoundedCornerShape(10.dp),
+                        ) {
+                            Text("GitHub (Android)")
+                        }
+                    }
+
+                    Spacer(Modifier.height(12.dp))
+                    HorizontalDivider()
+                    Spacer(Modifier.height(12.dp))
+
+                    // Upstream Original Creator — Asst. Prof. Chanon Sarasuk
+                    Text(
+                        text = "ผู้สร้างและพัฒนาต้นฉบับ เขียนครับ / KrubOffice",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = KhianKrubColors.BandNavy,
+                    )
+                    Spacer(Modifier.height(3.dp))
+                    Text(
+                        text = "ผศ.ชานนท์ สระสุข (Asst. Prof. Chanon Sarasuk)",
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.Bold,
+                    )
+                    Spacer(Modifier.height(3.dp))
+                    Text(
+                        text = "มหาวิทยาลัยเทคโนโลยีราชมงคลกรุงเทพ (Rajamangala University of Technology Krungthep)\n" +
+                            "ผู้ริเริ่มและพัฒนาชุดโปรแกรมสำนักงานภาษาไทยโอเพนซอร์ส KrubOffice (เขียนครับ • คิดครับ • พูดครับ) โดยพัฒนาต่อยอดแกนเอนจินเอกสาร WordCraft (ArtCraft Team) ให้รองรับภาษาไทยอย่างสมบูรณ์",
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        OutlinedButton(
+                            onClick = { openExternalUrl(context, KRUBOFFICE_WEB_URL) },
+                            shape = RoundedCornerShape(10.dp),
+                        ) {
+                            Text("kruboffice.app")
+                        }
+                        OutlinedButton(
+                            onClick = { openExternalUrl(context, KHIANKRUB_WEB_URL) },
+                            shape = RoundedCornerShape(10.dp),
+                        ) {
+                            Text("khiankrub.app")
+                        }
+                        OutlinedButton(
+                            onClick = { openExternalUrl(context, CHANON_GITHUB_URL) },
+                            shape = RoundedCornerShape(10.dp),
+                        ) {
+                            Text("GitHub (ต้นฉบับ)")
+                        }
+                    }
+
+                    Spacer(Modifier.height(10.dp))
+                    Text(
+                        text = "ซอร์สโค้ดส่วน Android และตัวเชื่อมต่อ Rust FFI เผยแพร่ภายใต้สัญญาอนุญาต Apache License 2.0 เอนจินเอกสารหลักจาก KhianKrub / WordCraft เผยแพร่ภายใต้ MIT OR Apache-2.0",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+
+            Spacer(Modifier.height(12.dp))
+
+            // 3. Privacy Policy
             Card(
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
                 shape = RoundedCornerShape(12.dp),
@@ -113,12 +258,7 @@ fun LicensesScreen(onBack: () -> Unit) {
                     )
                     Spacer(Modifier.height(10.dp))
                     OutlinedButton(
-                        onClick = {
-                            runCatching {
-                                val intent = Intent(Intent.ACTION_VIEW, Uri.parse(PRIVACY_POLICY_URL))
-                                context.startActivity(intent)
-                            }
-                        },
+                        onClick = { openExternalUrl(context, PRIVACY_POLICY_URL) },
                         shape = RoundedCornerShape(10.dp),
                     ) {
                         Text("เปิดอ่านนโยบายความเป็นส่วนตัวฉบับเต็ม")
@@ -134,6 +274,7 @@ fun LicensesScreen(onBack: () -> Unit) {
 
             Spacer(Modifier.height(12.dp))
 
+            // 4. Open-source NOTICE & Fonts
             Card(
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
                 shape = RoundedCornerShape(12.dp),

@@ -4,7 +4,7 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 export JAVA_HOME="${JAVA_HOME:-$HOME/toolchains/jdk-17}"
 export ANDROID_HOME="${ANDROID_HOME:-$HOME/toolchains/android-sdk}"
-export ANDROID_NDK_HOME="${ANDROID_NDK_HOME:-$ANDROID_HOME/ndk/27.3.13750724}"
+export ANDROID_NDK_HOME="${ANDROID_NDK_HOME:-$ANDROID_HOME/ndk/28.2.13676358}"
 export PATH="$HOME/.cargo/bin:$JAVA_HOME/bin:$ANDROID_HOME/platform-tools:$PATH"
 
 echo "[1/5] Running Rust unit tests..."
@@ -52,7 +52,7 @@ stage_apk() {
 }
 rm -f "$ROOT_DIR/dist"/KhianKrub-0.21.1-v*.apk
 stage_apk "$ROOT_DIR/android/app/build/outputs/apk/release/app-arm64-v8a-release.apk" \
-  "$ROOT_DIR/dist/KhianKrub-0.21.1-v27-arm64-v8a.apk"
+  "$ROOT_DIR/dist/KhianKrub-0.21.1-v28-arm64-v8a.apk"
 stage_apk "$ROOT_DIR/android/app/build/outputs/apk/release/app-universal-release.apk" \
   "$ROOT_DIR/dist/KhianKrub-0.21.1-android11-universal.apk"
 stage_apk "$ROOT_DIR/android/app/build/outputs/apk/release/app-arm64-v8a-release.apk" \

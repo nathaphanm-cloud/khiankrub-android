@@ -122,7 +122,7 @@ fun HomeScreen(
                         IconButton(onClick = onOpenLicenses) {
                             Icon(
                                 imageVector = Icons.Default.Info,
-                                contentDescription = "เกี่ยวกับ นโยบายความเป็นส่วนตัว และสัญญาอนุญาต",
+                                contentDescription = "เกี่ยวกับ เครดิต นโยบายความเป็นส่วนตัว และสัญญาอนุญาต",
                                 tint = KhianKrubColors.BandGold,
                             )
                         }

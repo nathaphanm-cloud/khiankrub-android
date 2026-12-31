@@ -47,19 +47,26 @@ val releaseKeystoreProps = loadReleaseKeystoreProperties()
 android {
     namespace = "app.khiankrub.android"
     compileSdk = 36
-    ndkVersion = "27.3.13750724"
+    ndkVersion = "28.2.13676358"
 
     defaultConfig {
         applicationId = "app.khiankrub.android"
         minSdk = 30 // Android 11+
         targetSdk = 36 // Android 16 (Google Play 2026 requirement)
-        versionCode = 27
-        versionName = "0.21.1-android.27"
+        versionCode = 28
+        versionName = "0.21.1-android.28"
         if (isBundleTask) {
             ndk {
-                // Keep only ABIs that ship libkhiankrub_ffi.so (excludes JNA's armeabi/mips/mips64/x86)
+                // Keep only ABIs that ship libkhiankrub_ffi.so (excludes unused ABIs)
                 abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64")
             }
+        }
+    }
+
+    sourceSets {
+        getByName("main") {
+            // jniLibs-jna holds NDK r28c 16KB-aligned libjnidispatch.so (replaces JNA AAR's 2015 NDK r10e build)
+            jniLibs.srcDirs("src/main/jniLibs", "src/main/jniLibs-jna")
         }
     }
 
@@ -107,8 +114,8 @@ android {
 
     buildTypes {
         release {
-            isMinifyEnabled = false
-            isShrinkResources = false
+            isMinifyEnabled = true
+            isShrinkResources = true
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
@@ -151,7 +158,11 @@ android {
             )
         }
         resources {
-            excludes += "/META-INF/{AL2.0,LGPL2.1}"
+            excludes += setOf(
+                "/META-INF/{AL2.0,LGPL2.1}",
+                // Strip desktop native binaries bundled inside JNA JAR; Android uses jniLibs-jna/libjnidispatch.so
+                "com/sun/jna/**",
+            )
         }
     }
 }
@@ -169,5 +180,6 @@ dependencies {
     implementation("androidx.compose.material3:material3")
     implementation("androidx.compose.material:material-icons-extended")
 
-    implementation("net.java.dev.jna:jna:5.16.0@aar")
+    // Pure JNA Java classes; paired with NDK r28c 16KB-aligned libjnidispatch.so in src/main/jniLibs-jna/
+    implementation("net.java.dev.jna:jna:5.16.0")
 }
