@@ -6,15 +6,20 @@ package app.khiankrub.android.ui
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import androidx.core.content.pm.PackageInfoCompat
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -29,16 +34,21 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import app.khiankrub.android.R
 
 private const val NATHAPHAN_WEB_URL = "https://nathaphan.top"
 private const val NATHAPHAN_GITHUB_URL = "https://github.com/nathaphanm-cloud/khiankrub-android"
@@ -59,11 +69,15 @@ private fun openExternalUrl(context: Context, url: String) {
 @Composable
 fun LicensesScreen(onBack: () -> Unit) {
     val context = LocalContext.current
-    val versionName = remember(context) {
+    val (versionName, versionCode) = remember(context) {
         runCatching {
-            context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "0.27.1"
-        }.getOrDefault("0.27.1")
+            val info = context.packageManager.getPackageInfo(context.packageName, 0)
+            val name = info.versionName ?: "0.27.1-android.30"
+            val code = PackageInfoCompat.getLongVersionCode(info)
+            name to code
+        }.getOrDefault("0.27.1-android.30" to 30L)
     }
+    val packageId = remember(context) { context.packageName }
     val noticeText = remember(context) {
         runCatching { context.assets.open("notices/NOTICE.txt").bufferedReader().use { it.readText() } }
             .getOrDefault("Apache License 2.0")
@@ -93,28 +107,76 @@ fun LicensesScreen(onBack: () -> Unit) {
                 .verticalScroll(rememberScrollState())
                 .padding(16.dp)
         ) {
-            // 1. App Overview
+            // 1. App Overview & Clear Program Version Information
             Card(
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
                 shape = RoundedCornerShape(12.dp),
                 modifier = Modifier.fillMaxWidth(),
             ) {
                 Column(modifier = Modifier.padding(14.dp)) {
-                    Text(
-                        text = "เขียนครับ สำหรับ Android (KhianKrub for Android)",
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold,
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Image(
+                            painter = painterResource(id = R.mipmap.ic_launcher),
+                            contentDescription = "KhianKrub Icon",
+                            modifier = Modifier
+                                .size(50.dp)
+                                .clip(RoundedCornerShape(12.dp)),
+                        )
+                        Spacer(Modifier.width(12.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "เขียนครับ สำหรับ Android",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = KhianKrubColors.BandNavy,
+                            )
+                            Text(
+                                text = "KhianKrub for Android",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+
+                    Spacer(Modifier.height(10.dp))
+
+                    Surface(
                         color = KhianKrubColors.BandNavy,
-                    )
-                    Spacer(Modifier.height(4.dp))
-                    Text(
-                        text = "รุ่น $versionName • โปรแกรมเอกสารภาษาไทยโอเพนซอร์สแบบออฟไลน์",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = "เวอร์ชันโปรแกรม (Version)",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = Color.White.copy(alpha = 0.85f),
+                            )
+                            Text(
+                                text = "v$versionName (Build $versionCode)",
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.Bold,
+                                color = KhianKrubColors.BandGold,
+                            )
+                        }
+                    }
+
+                    Spacer(Modifier.height(10.dp))
+                    VersionInfoRow("เวอร์ชันแอป (App)", "v$versionName (Build $versionCode)")
+                    VersionInfoRow("เอนจินเอกสารต้นน้ำ", "KhianKrub Engine 0.27.1 (KrubOffice 0.14.1)")
+                    VersionInfoRow("รหัสแพ็กเกจ (Package)", packageId)
+                    VersionInfoRow("ระบบที่รองรับ", "Android 11–16 (API 30–36 · 16 KB Ready)")
+
+                    Spacer(Modifier.height(8.dp))
+                    HorizontalDivider()
                     Spacer(Modifier.height(8.dp))
                     Text(
-                        text = "สร้าง อ่าน และแก้ไขไฟล์เอกสาร Word (.docx) ภาษาไทยบน Android โดยคงรูปแบบฟอนต์ ระยะบรรทัด และการจัดกระจายแบบไทยให้สอดคล้องกับ Microsoft Word บนคอมพิวเตอร์",
+                        text = "โปรแกรมสร้าง อ่าน และแก้ไขไฟล์เอกสาร Word (.docx) ภาษาไทยแบบออฟไลน์บน Android โดยคงรูปแบบฟอนต์ ระยะบรรทัด ไม้บรรทัด และการจัดกระจายแบบไทยให้สอดคล้องกับ Microsoft Word บนคอมพิวเตอร์",
                         style = MaterialTheme.typography.bodySmall,
                     )
                 }
@@ -302,5 +364,28 @@ fun LicensesScreen(onBack: () -> Unit) {
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun VersionInfoRow(label: String, value: String) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 2.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Text(
+            text = value,
+            style = MaterialTheme.typography.labelSmall,
+            fontWeight = FontWeight.SemiBold,
+            color = MaterialTheme.colorScheme.onSurface,
+        )
     }
 }

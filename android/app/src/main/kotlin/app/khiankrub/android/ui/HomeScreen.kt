@@ -51,10 +51,12 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -81,6 +83,12 @@ fun HomeScreen(
     onImportFont: () -> Unit,
     onOpenLicenses: () -> Unit,
 ) {
+    val context = LocalContext.current
+    val appVersionName = remember(context) {
+        runCatching {
+            context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "0.27.1-android.30"
+        }.getOrDefault("0.27.1-android.30")
+    }
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
     ) { innerPadding ->
@@ -115,12 +123,30 @@ fun HomeScreen(
                             )
                             Spacer(Modifier.width(14.dp))
                             Column {
-                                Text(
-                                    text = "เขียนครับ",
-                                    style = MaterialTheme.typography.headlineSmall,
-                                    fontWeight = FontWeight.Bold,
-                                    color = Color.White,
-                                )
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    Text(
+                                        text = "เขียนครับ",
+                                        style = MaterialTheme.typography.headlineSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        color = Color.White,
+                                    )
+                                    Surface(
+                                        shape = RoundedCornerShape(6.dp),
+                                        color = Color.White.copy(alpha = 0.16f),
+                                        modifier = Modifier.clickable(onClick = onOpenLicenses),
+                                    ) {
+                                        Text(
+                                            text = "v$appVersionName",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = KhianKrubColors.BandGold,
+                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                        )
+                                    }
+                                }
                                 Text(
                                     text = "KhianKrub · เอกสารภาษาไทยสำหรับ Android",
                                     style = MaterialTheme.typography.bodySmall,

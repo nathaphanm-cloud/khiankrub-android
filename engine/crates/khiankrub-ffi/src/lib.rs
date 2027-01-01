@@ -667,7 +667,10 @@ impl Inner {
             let para_start_pos = Pos { off: 0, ..sa.clone() };
             let has_removable_prefix = para_start_pos != s.doc.start_of(sa.story)
                 || para.props.numbering.is_some_and(|n| n.num != 0)
-                || para.props.indent_first.is_some_and(|x| x > 0.0);
+                || para.props.indent_first.is_some_and(|x| x > 0.0)
+                || para.props.indent_left.is_some_and(|x| x > 0.0)
+                || para.props.indent_first_chars.is_some_and(|x| x > 0.0)
+                || para.props.indent_left_chars.is_some_and(|x| x > 0.0);
 
             let raw_before = para.text.get(..sa.off).unwrap_or("");
             let raw_sel = para.text.get(sa.off..sb.off).unwrap_or("");
@@ -942,8 +945,41 @@ impl Inner {
                 para_at_pos = Pos { path: last, off: 0, ..para_at_pos };
             }
         }
-        let para_props = s.doc.para_at(&para_at_pos).map(|p| p.props.clone()).unwrap_or_default();
-        let resolved_para = s.doc.styles.resolve_para(&para_props);
+        let para_ref = s.doc.para_at(&para_at_pos);
+        let para_props = para_ref.map(|p| p.props.clone()).unwrap_or_default();
+        let mut resolved_para = s.doc.styles.resolve_para(&para_props);
+        if let Some(p) = para_ref {
+            // Mirror `wordcraft_layout::para::layout_para` so character-unit indents (`w:firstLineChars` /
+            // `w:leftChars` / `w:rightChars`) and list-level indents show at exact positions on the ruler.
+            if resolved_para.indent_chars.iter().any(|c| *c != 0.0) {
+                let mark_sz = s.doc.styles.resolve_char(p.props.style.as_deref(), &p.mark).size;
+                resolved_para.set_char_unit(mark_sz);
+            }
+            let own_left = p.props.indent_left.is_some() || p.props.indent_left_chars.is_some_and(|c| c != 0.0);
+            let own_first = p.props.indent_first.is_some() || p.props.indent_first_chars.is_some_and(|c| c != 0.0);
+            if let Some(nr) = resolved_para.numbering.filter(|n| n.num != 0)
+                && let Some(lvl) = s.doc.numbering.level(nr.num, nr.level)
+            {
+                let (style_left, style_first) = if p.props.numbering.is_some() {
+                    (false, false)
+                } else {
+                    s.doc.styles.indents_over_list(p.props.style.as_deref().unwrap_or("Normal"))
+                };
+                if !own_left && !style_left {
+                    resolved_para.indent_left = lvl.indent;
+                }
+                if !own_first && !style_first {
+                    resolved_para.indent_first = -lvl.hanging;
+                }
+            } else if p.props.numbering.is_some_and(|n| n.num == 0) {
+                if !own_left {
+                    resolved_para.indent_left = 0.0;
+                }
+                if !own_first {
+                    resolved_para.indent_first = 0.0;
+                }
+            }
+        }
         let align_str = match resolved_para.align.visual(resolved_para.bidi) {
             Align::Left => "left",
             Align::Center => "center",
@@ -1437,6 +1473,55 @@ impl DocumentSession {
         let mut guard = self.inner.lock().map_err(|_| KhianKrubError::failed("session lock poisoned"))?;
         guard.composing_chars = 0;
         guard.handle_drag_pivot = None;
+
+        // On Android, pressing Tab on a fresh empty paragraph (with no custom tab stops and
+        // outside tables/lists) should also advance the paragraph's First-Line Indent so the
+        // ruler's blue first-line marker (▼) moves right with the caret — matching typed paragraphs.
+        // Paragraphs with custom tab stops still insert a literal '\t' so forms/leaders keep working.
+        if command_id == "text.tab"
+            && guard.session.sel.is_collapsed()
+            && guard.session.sel.focus.off == 0
+            && guard.session.sel.focus.path.cell().is_none()
+        {
+            let f = guard.session.sel.focus.clone();
+            let empty_indent_params = guard.session.doc.para_at(&f).and_then(|para| {
+                if !para.is_empty() || para.props.numbering.is_some_and(|n| n.num != 0) {
+                    return None;
+                }
+                let mut rp = guard.session.doc.styles.resolve_para(&para.props);
+                if rp.indent_chars.iter().any(|c| *c != 0.0) {
+                    let mark_sz = guard.session.doc.styles.resolve_char(para.props.style.as_deref(), &para.mark).size;
+                    rp.set_char_unit(mark_sz);
+                }
+                if rp.indent_first < -0.01 {
+                    return None;
+                }
+                let has_custom_tab = rp
+                    .tabs
+                    .iter()
+                    .any(|t| !matches!(t.align, TabAlign::Clear | TabAlign::Bar | TabAlign::RightMargin));
+                if has_custom_tab {
+                    return None;
+                }
+                let tab = guard.session.doc.settings.default_tab.max(1.0);
+                if rp.indent_first > 0.01 {
+                    let next_left = (((rp.indent_left + 0.01) / tab).floor() + 1.0) * tab;
+                    Some(json!({"left": next_left}))
+                } else {
+                    let first = rp.indent_left + rp.indent_first.max(0.0);
+                    let next = (((first + 0.01) / tab).floor() + 1.0) * tab;
+                    Some(json!({"firstLine": (next - rp.indent_left).max(0.0)}))
+                }
+            });
+            if let Some(indent_params) = empty_indent_params {
+                guard
+                    .session
+                    .run("para.indents", &indent_params)
+                    .map_err(|e| KhianKrubError::failed(e.to_string()))?;
+                return Ok(self.finish_state(&mut guard));
+            }
+        }
+
         guard.session.run(&command_id, &params).map_err(|e| KhianKrubError::failed(e.to_string()))?;
         Ok(self.finish_state(&mut guard))
     }
@@ -2965,6 +3050,59 @@ mod tests {
         }
         let rendered = doc.render_page(0, 1.0, false).unwrap();
         assert!(!rendered.rgba_pixels.is_empty());
+    }
+
+    #[test]
+    fn tab_moves_first_line_indent_on_ruler_for_typed_and_empty_paragraphs_and_persists_in_docx() {
+        // 1. Typed paragraph: Tab at offset 0 moves First-Line Indent on ruler; 2nd Tab moves Left Indent;
+        //    Backspace x2 brings both back to 0.
+        let doc = DocumentSession::new_thai_blank();
+        doc.commit_text("This quantitative research investigated...".into()).unwrap();
+        doc.run_command("caret.home".into(), "{}".into()).unwrap();
+        let st1 = doc.run_command("text.tab".into(), "{}".into()).unwrap();
+        assert!(
+            (st1.ruler.indent_first_pt - 36.0).abs() < 0.5,
+            "first Tab at start of typed paragraph must move ruler first-line indent to 36 pt (1.27 cm), got {}",
+            st1.ruler.indent_first_pt
+        );
+        assert!((st1.ruler.indent_left_pt - 0.0).abs() < 0.5);
+        assert!(st1.dirty);
+
+        let st2 = doc.run_command("text.tab".into(), "{}".into()).unwrap();
+        assert!((st2.ruler.indent_left_pt - 36.0).abs() < 0.5);
+        assert!((st2.ruler.indent_first_pt - 36.0).abs() < 0.5);
+
+        let st_bs1 = doc.backspace().unwrap();
+        assert!((st_bs1.ruler.indent_first_pt - 0.0).abs() < 0.5);
+        assert!((st_bs1.ruler.indent_left_pt - 36.0).abs() < 0.5);
+        let st_bs2 = doc.backspace().unwrap();
+        assert!((st_bs2.ruler.indent_left_pt - 0.0).abs() < 0.5);
+
+        // 2. Empty new paragraph (Enter -> Tab -> type): Tab also moves First-Line Indent on ruler
+        //    and persists cleanly across DOCX save + reload!
+        let doc2 = DocumentSession::new_thai_blank();
+        let st_empty_tab = doc2.run_command("text.tab".into(), "{}".into()).unwrap();
+        assert!(
+            (st_empty_tab.ruler.indent_first_pt - 36.0).abs() < 0.5,
+            "Tab on fresh empty paragraph must move ruler first-line indent to 36 pt, got {}",
+            st_empty_tab.ruler.indent_first_pt
+        );
+        doc2.commit_text("ย่อหน้าใหม่ภาษาไทย".into()).unwrap();
+        let saved = doc2.save_bytes("tab_indent_test.docx".into()).unwrap();
+        let reopened = DocumentSession::open_bytes("tab_indent_test.docx".into(), saved, None).unwrap();
+        let st_re = reopened.get_state().unwrap();
+        assert!(
+            (st_re.ruler.indent_first_pt - 36.0).abs() < 0.5,
+            "reopened DOCX must preserve first-line indent on ruler, got {}",
+            st_re.ruler.indent_first_pt
+        );
+
+        // 3. Empty paragraph WITH a custom tab stop still inserts literal '\t' so forms/leaders keep working.
+        let doc3 = DocumentSession::new_thai_blank();
+        doc3.run_command("para.tabs".into(), r#"{"set":[{"pos":144,"align":"left","leader":"dot"}]}"#.into()).unwrap();
+        let st_custom = doc3.run_command("text.tab".into(), "{}".into()).unwrap();
+        assert!((st_custom.ruler.indent_first_pt - 0.0).abs() < 0.5);
+        assert_eq!(doc3.get_plain_text().unwrap(), "\t");
     }
 }
 

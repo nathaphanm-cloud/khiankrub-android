@@ -460,7 +460,7 @@ fun DocumentEditorScreen(
     var rulerUseCm by remember { mutableStateOf(DocumentStorage.getRulerUseCm(context)) }
     var thaiDigitsTypingMode by remember { mutableStateOf(DocumentStorage.getThaiDigitsTyping(context)) }
     var findMatchStatus by remember { mutableStateOf<Pair<Int, Int>?>(null) }
-    var selectedTabKind by remember { mutableStateOf("left") }
+    var selectedTabKind by remember { mutableStateOf(DocumentStorage.getRulerTabKind(context)) }
     var rulerGuide by remember { mutableStateOf<RulerGuideOverlay?>(null) }
     // Read ONLY inside Canvas draw scope so 530ms caret blink triggers zero recompositions!
     val caretBlinkState = remember { mutableStateOf(true) }
@@ -476,6 +476,18 @@ fun DocumentEditorScreen(
         val next = !rulerUseCm
         rulerUseCm = next
         DocumentStorage.setRulerUseCm(context, next)
+    }
+
+    fun cycleTabKindPersisted() {
+        val next = nextTabKind(selectedTabKind)
+        selectedTabKind = next
+        DocumentStorage.setRulerTabKind(context, next)
+    }
+
+    fun toggleDarkPagePersisted() {
+        val next = !darkPage
+        darkPage = next
+        DocumentStorage.setDarkPage(context, next)
     }
 
     fun toggleThaiDigitsTypingPersisted() {
@@ -1483,7 +1495,7 @@ fun DocumentEditorScreen(
                                 DropdownMenuItem(
                                     text = { Text(if (darkPage) "หน้ากระดาษสว่าง" else "หน้ากระดาษโหมดมืด") },
                                     leadingIcon = { Icon(Icons.Default.DarkMode, contentDescription = null) },
-                                    onClick = { showOverflowMenu = false; darkPage = !darkPage },
+                                    onClick = { showOverflowMenu = false; toggleDarkPagePersisted() },
                                 )
                                 DropdownMenuItem(
                                     text = { Text("เพิ่มฟอนต์ (.ttf / .otf)…") },
@@ -1525,7 +1537,7 @@ fun DocumentEditorScreen(
                             onOpenGoToPage = { if (state.pageCount > 1u) showGoToPageDialog = true },
                             onToggleRuler = { setShowRulerPersisted(!showRuler) },
                             onToggleFind = { showFindBar = !showFindBar },
-                            onToggleDarkPage = { darkPage = !darkPage },
+                            onToggleDarkPage = { toggleDarkPagePersisted() },
                             onZoomOut = { userZoom = (userZoom - 0.15f).coerceIn(0.6f, 3.5f) },
                             onZoomReset = { userZoom = 1.0f },
                             onZoomIn = { userZoom = (userZoom + 0.15f).coerceIn(0.6f, 3.5f) },
@@ -1736,7 +1748,7 @@ fun DocumentEditorScreen(
                         readOnly = isViewOnly,
                         useCm = rulerUseCm,
                         selectedTabKind = selectedTabKind,
-                        onCycleTabKind = { selectedTabKind = nextTabKind(selectedTabKind) },
+                        onCycleTabKind = { cycleTabKindPersisted() },
                         onToggleUnit = { toggleRulerUnitPersisted() },
                         onInsertTab = { runCmd("text.tab", messageOnError = false) },
                         onOpenTabsSheet = { openSheetFast(ActiveSheet.TABS) },
@@ -3368,6 +3380,19 @@ fun DocumentEditorScreen(
                             fontWeight = FontWeight.SemiBold,
                         )
                     }
+                    val appVerLabel = remember(context) {
+                        runCatching {
+                            val pi = context.packageManager.getPackageInfo(context.packageName, 0)
+                            val code = androidx.core.content.pm.PackageInfoCompat.getLongVersionCode(pi)
+                            "v${pi.versionName ?: "0.27.1-android.30"} (Build $code)"
+                        }.getOrDefault("v0.27.1-android.30")
+                    }
+                    HorizontalDivider(modifier = Modifier.padding(vertical = 2.dp))
+                    Text(
+                        text = "เขียนครับ สำหรับ Android $appVerLabel",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
                 }
             },
             confirmButton = {

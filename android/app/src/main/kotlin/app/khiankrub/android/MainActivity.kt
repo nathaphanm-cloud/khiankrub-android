@@ -278,6 +278,7 @@ class MainActivity : ComponentActivity() {
 
         recentDocs = DocumentStorage.getRecents(this)
         recoveryDraft = DocumentStorage.loadRecoveryDraft(this)
+        vm.editorDarkPage = DocumentStorage.getDarkPage(this)
 
         lifecycleScope.launch {
             if (!fontsReadyState) {
@@ -461,7 +462,10 @@ class MainActivity : ComponentActivity() {
                                     initialIsViewOnly = vm.editorIsViewOnly,
                                     onUiStateChanged = { z, d, ro ->
                                         vm.editorUserZoom = z
-                                        vm.editorDarkPage = d
+                                        if (vm.editorDarkPage != d) {
+                                            vm.editorDarkPage = d
+                                            DocumentStorage.setDarkPage(this@MainActivity, d)
+                                        }
                                         vm.editorIsViewOnly = ro
                                     },
                                 )

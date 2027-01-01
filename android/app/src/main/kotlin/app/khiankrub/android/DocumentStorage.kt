@@ -47,6 +47,8 @@ object DocumentStorage {
     private const val RECOVERY_NAME_KEY = "recovery_name"
     private const val KEY_SHOW_RULER = "view_show_ruler"
     private const val KEY_RULER_USE_CM = "view_ruler_use_cm"
+    private const val KEY_RULER_TAB_KIND = "view_ruler_tab_kind"
+    private const val KEY_DARK_PAGE = "view_dark_page"
     private const val KEY_THAI_DIGITS_TYPING = "pref_thai_digits_typing"
     private const val KEY_STAMP_UNIT_NAME = "pref_stamp_unit_name"
 
@@ -54,21 +56,37 @@ object DocumentStorage {
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean(KEY_SHOW_RULER, false)
 
     fun setShowRuler(context: Context, show: Boolean) {
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean(KEY_SHOW_RULER, show).apply()
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean(KEY_SHOW_RULER, show).commit()
     }
 
     fun getRulerUseCm(context: Context): Boolean =
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean(KEY_RULER_USE_CM, true)
 
     fun setRulerUseCm(context: Context, useCm: Boolean) {
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean(KEY_RULER_USE_CM, useCm).apply()
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean(KEY_RULER_USE_CM, useCm).commit()
+    }
+
+    fun getRulerTabKind(context: Context): String {
+        val raw = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(KEY_RULER_TAB_KIND, "left") ?: "left"
+        return if (raw in setOf("left", "center", "right", "decimal", "bar")) raw else "left"
+    }
+
+    fun setRulerTabKind(context: Context, kind: String) {
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString(KEY_RULER_TAB_KIND, kind).commit()
+    }
+
+    fun getDarkPage(context: Context): Boolean =
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean(KEY_DARK_PAGE, false)
+
+    fun setDarkPage(context: Context, dark: Boolean) {
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean(KEY_DARK_PAGE, dark).commit()
     }
 
     fun getThaiDigitsTyping(context: Context): Boolean =
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean(KEY_THAI_DIGITS_TYPING, false)
 
     fun setThaiDigitsTyping(context: Context, enabled: Boolean) {
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean(KEY_THAI_DIGITS_TYPING, enabled).apply()
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean(KEY_THAI_DIGITS_TYPING, enabled).commit()
     }
 
     fun getStampUnitName(context: Context): String =
