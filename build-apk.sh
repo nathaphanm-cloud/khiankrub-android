@@ -53,7 +53,7 @@ stage_apk() {
 }
 rm -f "$ROOT_DIR/dist"/KhianKrub-0.*-v*.apk "$ROOT_DIR/dist"/KhianKrub-0.*-android11-*.apk
 stage_apk "$ROOT_DIR/android/app/build/outputs/apk/release/app-arm64-v8a-release.apk" \
-  "$ROOT_DIR/dist/KhianKrub-0.27.1-v30-arm64-v8a.apk"
+  "$ROOT_DIR/dist/KhianKrub-0.27.1-v31-arm64-v8a.apk"
 stage_apk "$ROOT_DIR/android/app/build/outputs/apk/release/app-universal-release.apk" \
   "$ROOT_DIR/dist/KhianKrub-0.27.1-android11-universal.apk"
 stage_apk "$ROOT_DIR/android/app/build/outputs/apk/release/app-arm64-v8a-release.apk" \

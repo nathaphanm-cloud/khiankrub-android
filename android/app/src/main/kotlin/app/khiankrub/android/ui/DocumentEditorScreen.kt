@@ -3384,8 +3384,8 @@ fun DocumentEditorScreen(
                         runCatching {
                             val pi = context.packageManager.getPackageInfo(context.packageName, 0)
                             val code = androidx.core.content.pm.PackageInfoCompat.getLongVersionCode(pi)
-                            "v${pi.versionName ?: "0.27.1-android.30"} (Build $code)"
-                        }.getOrDefault("v0.27.1-android.30")
+                            "v${pi.versionName ?: "0.27.1-android.31"} (Build $code)"
+                        }.getOrDefault("v0.27.1-android.31")
                     }
                     HorizontalDivider(modifier = Modifier.padding(vertical = 2.dp))
                     Text(

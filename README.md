@@ -1,20 +1,20 @@
 # เขียนครับ สำหรับ Android (KhianKrub for Android)
 
-แอปพลิเคชันแก้ไขและอ่านเอกสาร `.docx` / `.odt` / `.doc` / `.rtf` / `.txt` / `.md` สำหรับ **Android 11 ขึ้นไป** (`minSdk = 30`, `targetSdk = 36`, เวอร์ชันปัจจุบัน `0.27.1-android.30`) พอร์ตและพัฒนาต่อยอดสำหรับ Android โดย **ผศ.ณัฐพันธ์ มีมุข** ([nathaphan.top](https://nathaphan.top)) จากซอร์สโค้ดและเอนจินเอกสารภาษาไทยของ **ผศ.ชานนท์ สระสุข (@chanonss)** ในโครงการต้นทาง [chanonss/kruboffice-desktop](https://github.com/chanonss/kruboffice-desktop) (`sources/khiankrub` v0.27.1) ด้วยสถาปัตยกรรม **Native Kotlin + Jetpack Compose + Rust Engine ผ่าน UniFFI**
+แอปพลิเคชันแก้ไขและอ่านเอกสาร `.docx` / `.odt` / `.doc` / `.rtf` / `.txt` / `.md` สำหรับ **Android 11 ขึ้นไป** (`minSdk = 30`, `targetSdk = 36`, เวอร์ชันปัจจุบัน `0.27.1-android.31`) พอร์ตและพัฒนาต่อยอดสำหรับ Android โดย **ผศ.ณัฐพันธ์ มีมุข** ([nathaphan.top](https://nathaphan.top)) จากซอร์สโค้ดและเอนจินเอกสารภาษาไทยของ **ผศ.ชานนท์ สระสุข (@chanonss)** ในโครงการต้นทาง [chanonss/kruboffice-desktop](https://github.com/chanonss/kruboffice-desktop) (`sources/khiankrub` v0.27.1) ด้วยสถาปัตยกรรม **Native Kotlin + Jetpack Compose + Rust Engine ผ่าน UniFFI**
 
 ---
 
 ## ดาวน์โหลดไฟล์ติดตั้ง APK (คลิกโหลดจากหน้าแรกได้เลย)
 
-เผยแพร่ชุดล่าสุดที่ **[Release v0.27.1-android.30](https://github.com/nathaphanm-cloud/khiankrub-android/releases/tag/v0.27.1-android.30)** · อ่านประวัติการเปลี่ยนแปลงทั้งหมดใน **[CHANGELOG.md](CHANGELOG.md)** · อ่าน **[นโยบายความเป็นส่วนตัว](PRIVACY_POLICY.md)**:
+เผยแพร่ชุดล่าสุดที่ **[Release v0.27.1-android.31](https://github.com/nathaphanm-cloud/khiankrub-android/releases/tag/v0.27.1-android.31)** · อ่านประวัติการเปลี่ยนแปลงทั้งหมดใน **[CHANGELOG.md](CHANGELOG.md)** · อ่าน **[นโยบายความเป็นส่วนตัว](PRIVACY_POLICY.md)**:
 
 | ไฟล์ APK | เหมาะสำหรับเครื่อง | ขนาด | ดาวน์โหลด |
 | :--- | :--- | ---: | :--- |
-| **`KhianKrub-0.27.1-v30-arm64-v8a.apk`** | **มือถือ / แท็บเล็ต Android 11+ ทั่วไป (แนะนำ)** เช่น Xiaomi, Samsung, Redmi Pad | ~43.6 MB | **[ดาวน์โหลด APK (arm64-v8a)](https://github.com/nathaphanm-cloud/khiankrub-android/releases/download/v0.27.1-android.30/KhianKrub-0.27.1-v30-arm64-v8a.apk)** |
-| **`KhianKrub-0.27.1-android11-universal.apk`** | รวมทุกสถาปัตยกรรม (`arm64-v8a`, `armeabi-v7a`, `x86_64`) | ~110.4 MB | **[ดาวน์โหลด APK (Universal)](https://github.com/nathaphanm-cloud/khiankrub-android/releases/download/v0.27.1-android.30/KhianKrub-0.27.1-android11-universal.apk)** |
-| **`KhianKrub-0.27.1-android11-armeabi-v7a.apk`** | เครื่อง ARM 32-bit | ~35.0 MB | **[ดาวน์โหลด APK (armeabi-v7a)](https://github.com/nathaphanm-cloud/khiankrub-android/releases/download/v0.27.1-android.30/KhianKrub-0.27.1-android11-armeabi-v7a.apk)** |
-| **`KhianKrub-0.27.1-android11-x86_64.apk`** | Emulator / แท็บเล็ต x86_64 | ~47.9 MB | **[ดาวน์โหลด APK (x86_64)](https://github.com/nathaphanm-cloud/khiankrub-android/releases/download/v0.27.1-android.30/KhianKrub-0.27.1-android11-x86_64.apk)** |
-| **`SHA256SUMS.txt`** | ไฟล์ตรวจสอบความถูกต้อง (SHA-256) | 528 B | **[ดาวน์โหลด SHA256SUMS.txt](https://github.com/nathaphanm-cloud/khiankrub-android/releases/download/v0.27.1-android.30/SHA256SUMS.txt)** |
+| **`KhianKrub-0.27.1-v31-arm64-v8a.apk`** | **มือถือ / แท็บเล็ต Android 11+ ทั่วไป (แนะนำ)** เช่น Xiaomi, Samsung, Redmi Pad | ~43.6 MB | **[ดาวน์โหลด APK (arm64-v8a)](https://github.com/nathaphanm-cloud/khiankrub-android/releases/download/v0.27.1-android.31/KhianKrub-0.27.1-v31-arm64-v8a.apk)** |
+| **`KhianKrub-0.27.1-android11-universal.apk`** | รวมทุกสถาปัตยกรรม (`arm64-v8a`, `armeabi-v7a`, `x86_64`) | ~110.4 MB | **[ดาวน์โหลด APK (Universal)](https://github.com/nathaphanm-cloud/khiankrub-android/releases/download/v0.27.1-android.31/KhianKrub-0.27.1-android11-universal.apk)** |
+| **`KhianKrub-0.27.1-android11-armeabi-v7a.apk`** | เครื่อง ARM 32-bit | ~35.0 MB | **[ดาวน์โหลด APK (armeabi-v7a)](https://github.com/nathaphanm-cloud/khiankrub-android/releases/download/v0.27.1-android.31/KhianKrub-0.27.1-android11-armeabi-v7a.apk)** |
+| **`KhianKrub-0.27.1-android11-x86_64.apk`** | Emulator / แท็บเล็ต x86_64 | ~47.9 MB | **[ดาวน์โหลด APK (x86_64)](https://github.com/nathaphanm-cloud/khiankrub-android/releases/download/v0.27.1-android.31/KhianKrub-0.27.1-android11-x86_64.apk)** |
+| **`SHA256SUMS.txt`** | ไฟล์ตรวจสอบความถูกต้อง (SHA-256) | 528 B | **[ดาวน์โหลด SHA256SUMS.txt](https://github.com/nathaphanm-cloud/khiankrub-android/releases/download/v0.27.1-android.31/SHA256SUMS.txt)** |
 
 > **หมายเหตุการลงนาม APK / AAB:** ไฟล์ `.apk` สำหรับติดตั้งตรงจาก GitHub Releases ลงนามด้วยคีย์เดิมที่ลงทะเบียนไว้ในระบบ Android Developer Verification เพื่อให้ติดตั้งอัปเดตทับเวอร์ชันก่อนหน้าได้ทันที ส่วนไฟล์ `.aab` สำหรับ Google Play Store สร้างผ่าน `./build-aab.sh` และลงนามด้วย Release Upload Keystore แยกต่างหาก
 > **ทำไมไฟล์ `.apk` ถึงอยู่นอกรายการโฟลเดอร์:** GitHub จำกัดขนาดไฟล์ใน Git ปกติไม่เกิน 100 MB จึงเก็บไฟล์ `.apk` ไว้ใน **GitHub Releases** และวางลิงก์ดาวน์โหลดตรงไว้บนหน้าแรกนี้แทนครับ

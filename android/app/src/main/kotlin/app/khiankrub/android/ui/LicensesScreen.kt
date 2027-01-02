@@ -72,10 +72,10 @@ fun LicensesScreen(onBack: () -> Unit) {
     val (versionName, versionCode) = remember(context) {
         runCatching {
             val info = context.packageManager.getPackageInfo(context.packageName, 0)
-            val name = info.versionName ?: "0.27.1-android.30"
+            val name = info.versionName ?: "0.27.1-android.31"
             val code = PackageInfoCompat.getLongVersionCode(info)
             name to code
-        }.getOrDefault("0.27.1-android.30" to 30L)
+        }.getOrDefault("0.27.1-android.31" to 31L)
     }
     val packageId = remember(context) { context.packageName }
     val noticeText = remember(context) {
@@ -128,7 +128,7 @@ fun LicensesScreen(onBack: () -> Unit) {
                                 text = "เขียนครับ สำหรับ Android",
                                 style = MaterialTheme.typography.titleMedium,
                                 fontWeight = FontWeight.Bold,
-                                color = KhianKrubColors.BandNavy,
+                                color = MaterialTheme.colorScheme.primary,
                             )
                             Text(
                                 text = "KhianKrub for Android",
@@ -195,7 +195,7 @@ fun LicensesScreen(onBack: () -> Unit) {
                         text = "ผู้พัฒนาและเครดิตโครงการ (About & Credits)",
                         style = MaterialTheme.typography.titleSmall,
                         fontWeight = FontWeight.Bold,
-                        color = KhianKrubColors.BandNavy,
+                        color = MaterialTheme.colorScheme.primary,
                     )
 
                     Spacer(Modifier.height(10.dp))
@@ -205,7 +205,7 @@ fun LicensesScreen(onBack: () -> Unit) {
                         text = "ผู้พัฒนาและพอร์ตเวอร์ชัน Android",
                         style = MaterialTheme.typography.labelMedium,
                         fontWeight = FontWeight.SemiBold,
-                        color = KhianKrubColors.BandNavy,
+                        color = MaterialTheme.colorScheme.primary,
                     )
                     Spacer(Modifier.height(3.dp))
                     Text(
@@ -215,7 +215,7 @@ fun LicensesScreen(onBack: () -> Unit) {
                     )
                     Spacer(Modifier.height(3.dp))
                     Text(
-                        text = "อาจารย์ประจำคณะบริหารธุรกิจและเทคโนโลยีสารสนเทศ มหาวิทยาลัยเทคโนโลยีราชมงคลสุวรรณภูมิ (RMUTSB) และนักศึกษาปริญญาเอก สาขาวิชาระบบสารสนเทศเพื่อการจัดการ (MIS) มหาวิทยาลัยเทคโนโลยีพระจอมเกล้าพระนครเหนือ (KMUTNB)\n" +
+                        text = "อาจารย์ประจำคณะบริหารธุรกิจและเทคโนโลยีสารสนเทศ มหาวิทยาลัยเทคโนโลยีราชมงคลสุวรรณภูมิ (RMUTSB)\n" +
                             "ความเชี่ยวชาญ: ระบบสารสนเทศเพื่อการจัดการ (MIS), Data Analytics, Cloud Computing และ IoT\n" +
                             "ติดต่อ: $NATHAPHAN_EMAIL",
                         style = MaterialTheme.typography.bodySmall,
@@ -248,7 +248,7 @@ fun LicensesScreen(onBack: () -> Unit) {
                         text = "ผู้สร้างและพัฒนาต้นฉบับ เขียนครับ / KrubOffice",
                         style = MaterialTheme.typography.labelMedium,
                         fontWeight = FontWeight.SemiBold,
-                        color = KhianKrubColors.BandNavy,
+                        color = MaterialTheme.colorScheme.primary,
                     )
                     Spacer(Modifier.height(3.dp))
                     Text(
@@ -309,7 +309,7 @@ fun LicensesScreen(onBack: () -> Unit) {
                         text = "นโยบายความเป็นส่วนตัว (Privacy Policy)",
                         style = MaterialTheme.typography.titleSmall,
                         fontWeight = FontWeight.Bold,
-                        color = KhianKrubColors.BandNavy,
+                        color = MaterialTheme.colorScheme.primary,
                     )
                     Spacer(Modifier.height(6.dp))
                     Text(

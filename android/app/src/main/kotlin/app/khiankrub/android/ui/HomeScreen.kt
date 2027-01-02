@@ -86,8 +86,8 @@ fun HomeScreen(
     val context = LocalContext.current
     val appVersionName = remember(context) {
         runCatching {
-            context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "0.27.1-android.30"
-        }.getOrDefault("0.27.1-android.30")
+            context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "0.27.1-android.31"
+        }.getOrDefault("0.27.1-android.31")
     }
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
